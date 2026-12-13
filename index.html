@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d1017" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Protect Empire" />
+  <title>Protect the Empire — 8인 실시간 대륙 정복 전략 게임</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="apple-touch-icon" href="icons/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Noto+Serif+KR:wght@600;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- 초기 연결 로딩 오버레이 -->
+  <div class="loading-overlay" id="loading-overlay">
+    <div class="loading-card">
+      <div class="setup-crest">⚜</div>
+      <div class="loading-title">PROTECT THE EMPIRE</div>
+      <div class="text-sub" id="loading-status-text">대륙 서버에 연결하는 중...</div>
+    </div>
+  </div>
+
+  <div id="app" class="app-shell">
+    <!-- 상단 헤더 & 자원 HUD -->
+    <header class="top-hud" id="top-hud">
+      <div class="brand-area">
+        <div class="brand-crest" id="hud-brand-crest">⚜</div>
+        <div>
+          <div class="brand-title-row">
+            <h1 class="brand-title" id="hud-brand-title">PROTECT THE EMPIRE</h1>
+            <span class="season-timer-pill" id="hud-season-timer">제1시즌 · 연결 중</span>
+          </div>
+          <div class="brand-sub" id="hud-season-info">8인 실시간 멀티플레이 · 대륙 동기화 중...</div>
+        </div>
+      </div>
+
+      <div class="hud-right-group">
+        <span class="active-title-pill hidden" id="hud-active-title"></span>
+        <button type="button" class="btn btn-host btn-xs hidden" id="btn-open-host-admin" title="방장(관리자) 전용 시즌 및 테스트 관리">👑 방장 관리</button>
+        <label class="anim-switch hud-anim-switch" title="전투 연출 애니메이션 ON/OFF">
+          <input type="checkbox" id="hud-toggle-anim" data-toggle-anim="true" checked />
+          <span class="anim-switch-track"><span class="anim-switch-thumb"></span></span>
+          <span class="anim-switch-label" id="hud-anim-label">🎬 전투 연출 ON</span>
+        </label>
+        <button type="button" class="btn btn-gold btn-xs hud-ore-sale-btn" id="btn-open-ore-sale" data-action="open-ore-sale" title="현재 대장간 티어보다 낮은 광물을 금화로 판매">💰 하위 광물 판매</button>
+        <div class="hud-account-chip hidden" id="hud-account-chip">
+          <span id="hud-account-name"></span>
+          <button type="button" class="btn-logout-mini" id="btn-logout" title="로그아웃">로그아웃</button>
+        </div>
+        <div class="resource-strip" id="hud-resources">
+          <!-- JS에서 렌더링 -->
+        </div>
+      </div>
+    </header>
+
+    <!-- 방장 전용 테스트 치트 패널 (기본 숨김 · 방장이 켰을 때만 방장 화면에 표시) -->
+    <aside class="test-panel collapsed hidden" id="balance-test-panel" aria-label="방장 테스트 치트 패널">
+      <button type="button" class="test-panel-toggle" id="btn-toggle-test-panel">
+        <span>🧪 방장 테스트 치트</span>
+        <span class="toggle-arrow" id="test-panel-arrow">▼</span>
+      </button>
+      <div class="test-panel-body" id="test-panel-body">
+        <div class="test-speed-badge" id="test-speed-indicator">방장 전용 테스트 도구</div>
+        <div class="test-btn-grid">
+          <button type="button" class="btn btn-test" data-cheat="gold_10k">💰 골드 +10,000</button>
+          <button type="button" class="btn btn-test" data-cheat="gold_100k">💰 골드 +100,000</button>
+          <button type="button" class="btn btn-test" data-cheat="ores_500">⛏️ 광석 8종 +500</button>
+          <button type="button" class="btn btn-test" data-cheat="ores_5000">⛏️ 광석 8종 +5,000</button>
+          <button type="button" class="btn btn-test" data-cheat="charges">🎺 충전권 최대 회복</button>
+          <button type="button" class="btn btn-test" data-cheat="clear_shields">🛡️ 모든 성 보호막 해제</button>
+        </div>
+
+        <div class="test-section-label">⏳ 멀티플레이 시즌 테스트</div>
+        <div class="test-btn-stack">
+          <button type="button" class="btn btn-test" data-cheat="test_score">🏆 내 점수 +5,000 (랭킹 테스트)</button>
+          <button type="button" class="btn btn-test btn-test-gold" data-cheat="force_settle">🌙 현재 시즌 즉시 정산 (테스트)</button>
+          <button type="button" class="btn btn-test btn-test-emerald" data-cheat="force_launch">🌅 다음 시즌 즉시 개막 (테스트)</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 메인 네비게이션 탭 (PC: 상단 바 / 모바일: 하단 고정 6탭 바) -->
+    <nav class="main-nav" id="main-nav" aria-label="메인 메뉴">
+      <button type="button" class="nav-tab active" data-tab="map">
+        <span class="nav-icon">🗺️</span>
+        <span class="nav-label-pc">대륙 지도</span>
+        <span class="nav-label-mobile">지도</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="mine">
+        <span class="nav-icon">⛏️</span>
+        <span class="nav-label-pc">무한 광산</span>
+        <span class="nav-label-mobile">광산</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="forge">
+        <span class="nav-icon">⚒️</span>
+        <span class="nav-label-pc">대장간</span>
+        <span class="nav-label-mobile">대장간</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="barracks" data-mobile-group="army">
+        <span class="nav-icon">⚔️</span>
+        <span class="nav-label-pc">훈련소</span>
+        <span class="nav-label-mobile">병력</span>
+      </button>
+      <button type="button" class="nav-tab nav-tab-desktop-only" data-tab="defense">
+        <span class="nav-icon">🛡️</span>
+        <span class="nav-label-pc">수비 편성</span>
+        <span class="nav-label-mobile">수비</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="research">
+        <span class="nav-icon">📜</span>
+        <span class="nav-label-pc">연구소</span>
+        <span class="nav-label-mobile">연구</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="hof">
+        <span class="nav-icon">🏆</span>
+        <span class="nav-label-pc">명예의 전당</span>
+        <span class="nav-label-mobile">전당</span>
+      </button>
+    </nav>
+
+    <!-- 관전 모드 안내 배너 -->
+    <div class="spectator-banner hidden" id="spectator-banner"></div>
+
+    <!-- 오프시즌 안내 배너 (정규 시즌 일요일 22:00 ~ 월요일 08:00 KST) -->
+    <div class="offseason-banner hidden" id="offseason-banner"></div>
+
+    <!-- 메인 콘텐츠 뷰 -->
+    <main class="main-content">
+      <section class="tab-view active" id="view-map"></section>
+      <section class="tab-view" id="view-barracks"></section>
+      <section class="tab-view" id="view-defense"></section>
+      <section class="tab-view" id="view-mine"></section>
+      <section class="tab-view" id="view-forge"></section>
+      <section class="tab-view" id="view-research"></section>
+      <section class="tab-view" id="view-hof"></section>
+    </main>
+  </div>
+
+  <!-- 간편 로그인 / 회원가입 모달 (PC · 스마트폰 · 카톡 브라우저 호환) -->
+  <div class="modal-backdrop hidden" id="auth-modal">
+    <div class="modal-card auth-modal-card">
+      <div class="setup-banner">
+        <div class="setup-crest">⚜</div>
+        <h2>PROTECT THE EMPIRE</h2>
+        <p class="text-sub">8인 실시간 대륙 정복 전략 게임 · PC와 스마트폰에서 동일 계정으로 이어하기</p>
+      </div>
+      <div class="auth-mode-tabs">
+        <button type="button" class="auth-mode-tab active" data-auth-mode="login">🔑 로그인</button>
+        <button type="button" class="auth-mode-tab" data-auth-mode="signup">⚔️ 신규 회원가입</button>
+      </div>
+      <form id="auth-form" class="setup-form" autocomplete="on">
+        <div class="setup-form-group">
+          <label for="auth-username">🪪 아이디 (영문·숫자 3~20자)</label>
+          <input
+            type="text"
+            id="auth-username"
+            class="setup-input"
+            maxlength="20"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            autocomplete="username"
+            placeholder="예: arthur01, king_lee"
+            required
+          />
+          <small class="text-muted">이메일 입력 불필요 — 영문 소문자·숫자·밑줄(_)만 사용하세요.</small>
+        </div>
+        <div class="setup-form-group">
+          <label for="auth-password">🔒 비밀번호 (6자리 이상)</label>
+          <input
+            type="password"
+            id="auth-password"
+            class="setup-input"
+            minlength="6"
+            autocomplete="current-password"
+            placeholder="비밀번호 6자리 이상 입력"
+            required
+          />
+        </div>
+        <div class="setup-form-group hidden" id="auth-password-confirm-group">
+          <label for="auth-password-confirm">🔒 비밀번호 확인</label>
+          <input
+            type="password"
+            id="auth-password-confirm"
+            class="setup-input"
+            minlength="6"
+            autocomplete="new-password"
+            placeholder="비밀번호를 한 번 더 입력"
+          />
+        </div>
+        <div class="setup-error hidden" id="auth-error"></div>
+        <button type="submit" class="btn btn-gold setup-submit-btn" id="btn-auth-submit">🔑 로그인하고 대륙 입장</button>
+      </form>
+      <div class="auth-hint-box">
+        💡 한 번 로그인하면 기기에서 자동 유지되며, 폰·PC·카카오톡 브라우저 어디서나 같은 아이디로 이어할 수 있습니다.
+      </div>
+    </div>
+  </div>
+
+  <!-- 게임 시작: 나라 · 영주 이름 & 빈 본성 위치 선택 팝업 -->
+  <div class="modal-backdrop hidden" id="setup-modal">
+    <div class="modal-card setup-modal-card">
+      <div class="setup-banner">
+        <div class="setup-crest">🏰</div>
+        <h2>제국 건국 — 빈 본성 입장</h2>
+        <p class="text-sub" id="setup-subtitle">최대 8인의 영주가 겨루는 대륙에 당신의 나라를 건국하세요.</p>
+      </div>
+      <div id="setup-full-notice" class="hidden">
+        <div class="info-box" style="text-align:center;padding:18px;margin-bottom:14px;border-color:var(--crimson);">
+          <div style="font-size:30px;margin-bottom:6px;">🏰</div>
+          <div style="font-size:15px;font-weight:700;color:var(--gold);margin-bottom:6px;">대륙 정원 마감 (8 / 8명)</div>
+          <p class="text-sub" style="margin:0;font-size:13px;">8개 본성이 모두 점유되었습니다.<br/>관전 모드로 입장하여 실시간 대륙 지도, 랭킹, 명예의 전당을 관람할 수 있습니다.</p>
+        </div>
+        <button type="button" class="btn btn-gold setup-submit-btn" id="btn-enter-spectator">👁️ 관전 모드로 대륙 관람하기</button>
+      </div>
+      <form id="setup-form" class="setup-form" autocomplete="off">
+        <div class="setup-form-group">
+          <label for="input-kingdom-name">🏰 나라 (세력 / 본성) 이름</label>
+          <input
+            type="text"
+            id="input-kingdom-name"
+            class="setup-input"
+            maxlength="16"
+            placeholder="예: 아발론 제국, 붉은 사자 왕국"
+            required
+          />
+          <small class="text-muted">대륙 지도의 내 본성 이름, 랭킹 및 명예의 전당에 영구 반영됩니다.</small>
+        </div>
+        <div class="setup-form-group">
+          <label for="input-player-name">👑 플레이어 (영주) 이름</label>
+          <input
+            type="text"
+            id="input-player-name"
+            class="setup-input"
+            maxlength="14"
+            placeholder="예: 아서, 카엘, 발키리"
+            required
+          />
+        </div>
+        <div class="setup-form-group">
+          <label>🗺️ 본성 위치 선택 (빈 본성 중 선택 또는 자동 배정)</label>
+          <div class="capital-select-grid" id="setup-capital-grid"></div>
+        </div>
+        <div class="setup-error hidden" id="setup-error"></div>
+        <button type="submit" class="btn btn-gold setup-submit-btn" id="btn-setup-submit">⚔️ 빈 본성 차지하고 게임 시작하기</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 방장(관리자) 전용 관리 모달 -->
+  <div class="modal-backdrop hidden" id="host-admin-modal">
+    <div class="modal-card host-admin-card">
+      <div class="modal-header">
+        <h2>👑 방장 관리 패널</h2>
+        <button type="button" class="modal-close" id="btn-close-host-admin">✕</button>
+      </div>
+      <div class="modal-body" id="host-admin-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold" id="btn-confirm-host-admin">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 시즌 종료 정산 팝업 -->
+  <div class="modal-backdrop hidden" id="season-end-modal">
+    <div class="modal-card season-modal-card">
+      <div class="modal-header">
+        <h2 id="season-end-title">🏆 시즌 종료 정산</h2>
+        <button type="button" class="modal-close" id="btn-close-season-modal">✕</button>
+      </div>
+      <div class="modal-body" id="season-end-body"></div>
+      <div class="modal-footer" style="gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-gold hidden" id="btn-open-preselect-title">🎖️ 다음 시즌 적용 칭호 미리 선택하기</button>
+        <button type="button" class="btn" id="btn-confirm-season-modal">확인 (오프시즌 대기)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 중복 칭호 선택 팝업 (오프시즌 사전 선택 / 미접속 개막 후 확정) -->
+  <div class="modal-backdrop hidden" id="title-select-modal">
+    <div class="modal-card title-select-card">
+      <div class="modal-header">
+        <h2 id="title-select-heading">🎖️ 다음 시즌 적용 칭호 선택</h2>
+        <button type="button" class="modal-close hidden" id="btn-close-title-modal">✕</button>
+      </div>
+      <div class="modal-body" id="title-select-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold" id="btn-confirm-title-choice" disabled style="padding:11px 22px;font-size:14.5px;">✓ 칭호 선택 저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 실시간 전투 애니메이션 팝업 -->
+  <div class="modal-backdrop hidden" id="battle-anim-modal">
+    <div class="modal-card battle-anim-card">
+      <div class="modal-header battle-anim-header">
+        <div>
+          <h2 id="anim-title">전투 진행 중...</h2>
+          <div class="text-sub" id="anim-subtitle" style="font-size:12px;"></div>
+        </div>
+        <div class="anim-header-controls">
+          <button type="button" class="btn btn-sm" id="btn-anim-speed">⏩ 1배속</button>
+          <button type="button" class="btn btn-gold btn-sm" id="btn-anim-skip">⏭ 스킵</button>
+        </div>
+      </div>
+
+      <div class="battle-anim-body">
+        <div class="anim-wave-bar hidden" id="anim-wave-bar">
+          <span id="anim-wave-label">웨이브 1 / 1</span>
+          <div class="progress-track" style="flex:1;">
+            <div class="progress-fill" id="anim-wave-fill" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="arena-stage" id="anim-arena">
+          <div class="arena-side arena-left">
+            <div class="arena-side-header text-gold" id="anim-atk-name">아군</div>
+            <div class="squad-stack" id="anim-atk-squads"></div>
+          </div>
+
+          <div class="arena-center">
+            <div class="arena-vs-badge">VS</div>
+            <div class="arena-vfx-layer" id="anim-vfx-layer"></div>
+          </div>
+
+          <div class="arena-side arena-right">
+            <div class="arena-side-header text-crimson" id="anim-def-name">적군</div>
+            <div class="squad-stack" id="anim-def-squads"></div>
+          </div>
+
+          <div class="arena-banner hidden" id="anim-banner"></div>
+        </div>
+
+        <div class="anim-ticker-bar">
+          <span class="badge badge-gold" id="anim-turn-badge">턴 1</span>
+          <span id="anim-ticker-text" class="anim-ticker-text">전투를 준비하고 있습니다...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 터치 친화 상세 정보 하단 시트 / 모달 (성 정보 · 장비 상세 · 연구 효과) -->
+  <div class="modal-backdrop bottom-sheet-backdrop hidden" id="info-sheet-modal">
+    <div class="modal-card bottom-sheet-card">
+      <div class="sheet-handle-bar"><span></span></div>
+      <div class="modal-header">
+        <h2 id="info-sheet-title">상세 정보</h2>
+        <button type="button" class="modal-close" id="btn-close-info-sheet">✕</button>
+      </div>
+      <div class="modal-body" id="info-sheet-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold" id="btn-confirm-info-sheet">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 인벤토리 일괄 분해 확인 모달 -->
+  <div class="modal-backdrop hidden" id="salvage-confirm-modal">
+    <div class="modal-card confirm-modal-card">
+      <div class="modal-header">
+        <h2 id="salvage-confirm-title">♻️ 장비 일괄 분해 확인</h2>
+        <button type="button" class="modal-close" id="btn-close-salvage-confirm">✕</button>
+      </div>
+      <div class="modal-body" id="salvage-confirm-body"></div>
+      <div class="modal-footer" style="gap:10px;">
+        <button type="button" class="btn" id="btn-cancel-salvage-confirm">취소</button>
+        <button type="button" class="btn btn-crimson" id="btn-execute-salvage-confirm">♻️ 일괄 분해 실행</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 하위 광물 금화(골드) 판매 모달 -->
+  <div class="modal-backdrop hidden" id="ore-sale-modal">
+    <div class="modal-card ore-sale-modal-card">
+      <div class="modal-header">
+        <h2 id="ore-sale-title">💰 하위 광물 금화 판매</h2>
+        <button type="button" class="modal-close" id="btn-close-ore-sale">✕</button>
+      </div>
+      <div class="modal-body" id="ore-sale-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold" id="btn-confirm-ore-sale">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 대장간 연속 제작 요약 결과 모달 -->
+  <div class="modal-backdrop hidden" id="craft-batch-modal">
+    <div class="modal-card batch-modal-card">
+      <div class="modal-header">
+        <h2 id="craft-batch-title">🔥 연속 제작 결과 요약</h2>
+        <button type="button" class="modal-close" id="btn-close-batch-modal">✕</button>
+      </div>
+      <div class="modal-body" id="craft-batch-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold" id="btn-confirm-batch-modal">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 최종 전투 결과 보고서 모달 -->
+  <div class="modal-backdrop hidden" id="battle-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-title">전투 보고서</h2>
+        <button type="button" class="modal-close" id="btn-close-modal">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold" id="btn-confirm-modal">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 토스트 알림 영역 -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <!-- 핵심 게임 스크립트 + Firebase ES Module -->
+  <script src="js/config.js"></script>
+  <script src="js/state.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/main.js"></script>
+  <script type="module" src="js/firebase-mp.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "Protect the Empire — 대륙 정복 전략",
+  "short_name": "Protect Empire",
+  "description": "8인 경쟁 다크 판타지 대륙 정복 · 무한 광산 · 대장간 · 주간 시즌제 전략 웹 게임",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0b0e14",
+  "theme_color": "#0d1017",
+  "lang": "ko-KR",
+  "categories": ["games", "strategy"],
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

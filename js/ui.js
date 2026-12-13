@@ -1,0 +1,3458 @@
+/**
+ * Protect the Empire - UI Rendering, Setup Modal, Battle Animator & Season Modals (v3)
+ * 순수 프레젠테이션 계층 (게임 상태 변경은 항상 PTE.Engine을 통해서만 수행)
+ */
+(function (global) {
+  'use strict';
+
+  const PTE = (global.PTE = global.PTE || {});
+
+  const uiState = {
+    activeTab: 'map',
+    selectedCastleId: 'small_0',
+    forgeMineral: 'copper',
+    forgeUnit: 'infantry',
+    forgeSlot: 'weapon',
+    researchCategory: 'resource',
+    draftRatio: null,
+    selectedTitleBuffId: null,
+    defenseDrafts: {},
+    focusedDefenseCastleId: null,
+    pendingSalvageMode: null,
+    mapZoom: null,
+    authMode: 'login',
+    selectedSetupCapitalId: 'auto'
+  };
+
+  function isMobileViewport() {
+    return typeof global.innerWidth === 'number' && global.innerWidth <= 768;
+  }
+
+  function getEffectiveMapZoom() {
+    if (typeof uiState.mapZoom === 'number') return uiState.mapZoom;
+    return isMobileViewport() ? 1.55 : 1.0;
+  }
+
+  function adjustMapZoom(delta) {
+    const cur = getEffectiveMapZoom();
+    uiState.mapZoom = Math.max(1.0, Math.min(2.4, +(cur + delta).toFixed(2)));
+  }
+
+  function resetMapZoom() {
+    uiState.mapZoom = isMobileViewport() ? 1.55 : 1.0;
+  }
+
+  function buildMobileArmySubtabsHtml(activeId) {
+    return (
+      '<div class="mobile-army-subtabs">' +
+        '<button type="button" class="mobile-army-subtab-btn ' + (activeId === 'barracks' ? 'active' : '') + '" data-nav-jump="barracks">⚔️ 훈련소 · 편성</button>' +
+        '<button type="button" class="mobile-army-subtab-btn ' + (activeId === 'defense' ? 'active' : '') + '" data-nav-jump="defense">🛡️ 점령지 수비 편성</button>' +
+      '</div>'
+    );
+  }
+
+  // 전투 애니메이션 재생기 내부 상태
+  const animRuntime = {
+    active: false,
+    timerId: null,
+    stateRef: null,
+    report: null,
+    onComplete: null,
+    waves: [],
+    waveIdx: 0,
+    eventIdx: 0
+  };
+
+  function fmt(num) {
+    return Math.floor(num || 0).toLocaleString('ko-KR');
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  }
+
+  function fmtMinSec(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  }
+
+  function fmtSeasonCountdown(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const days = Math.floor(s / 86400);
+    const hours = Math.floor((s % 86400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    return 'D-' + days + ' ' + String(hours).padStart(2, '0') + ':' + String(mins).padStart(2, '0');
+  }
+
+  function mineralColor(mineralId) {
+    return PTE.Config.MINERALS[mineralId] ? PTE.Config.MINERALS[mineralId].color : '#ccc';
+  }
+
+  function mineralBadgeClass(mineralId) {
+    if (mineralId === 'gold') return 'badge-gold-ore';
+    return 'badge-' + mineralId;
+  }
+
+  function showToast(msg, isError) {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const el = document.createElement('div');
+    el.className = 'toast' + (isError ? ' error' : '');
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(function () {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 3600);
+  }
+
+  function formatMainStats(mainStats) {
+    const parts = [];
+    if (mainStats.atk) parts.push('공격력 +' + mainStats.atk);
+    if (mainStats.hp) parts.push('체력 +' + mainStats.hp);
+    if (mainStats.def) parts.push('방어력 +' + mainStats.def);
+    if (mainStats.blockRate) parts.push('블럭 확률 +' + mainStats.blockRate + '%');
+    if (mainStats.atkSpeed) parts.push('공격속도 +' + mainStats.atkSpeed + '%');
+    return parts.join(' / ');
+  }
+
+  function formatSubOption(opt) {
+    const def = PTE.Config.SUB_OPTIONS[opt.key];
+    return def.name + ' +' + opt.value + def.unit;
+  }
+
+  function buildAnimSwitchHtml(checked, labelText) {
+    return (
+      '<label class="anim-switch" title="OFF 시 애니메이션 없이 즉시 전투 결과만 확인">' +
+        '<input type="checkbox" data-toggle-anim="true" ' + (checked ? 'checked' : '') + ' />' +
+        '<span class="anim-switch-track"><span class="anim-switch-thumb"></span></span>' +
+        '<span class="anim-switch-label">' + (labelText || ('🎬 전투 애니메이션 ' + (checked ? 'ON' : 'OFF'))) + '</span>' +
+      '</label>'
+    );
+  }
+
+  // ========================
+  // 0. 로딩 · 로그인 · 건국(빈 본성 선택) · 방장 관리 모달 제어
+  // ========================
+
+  function showLoading(text) {
+    const el = document.getElementById('loading-overlay');
+    const txt = document.getElementById('loading-status-text');
+    if (txt && text) txt.textContent = text;
+    if (el) el.classList.remove('hidden');
+  }
+
+  function hideLoading() {
+    const el = document.getElementById('loading-overlay');
+    if (el) el.classList.add('hidden');
+  }
+
+  function setAuthMode(mode) {
+    uiState.authMode = mode === 'signup' ? 'signup' : 'login';
+    document.querySelectorAll('[data-auth-mode]').forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-auth-mode') === uiState.authMode);
+    });
+    const confirmGrp = document.getElementById('auth-password-confirm-group');
+    const confirmInp = document.getElementById('auth-password-confirm');
+    const submitBtn = document.getElementById('btn-auth-submit');
+    const passInp = document.getElementById('auth-password');
+    const errEl = document.getElementById('auth-error');
+    if (errEl) errEl.classList.add('hidden');
+    if (confirmGrp) confirmGrp.classList.toggle('hidden', uiState.authMode !== 'signup');
+    if (confirmInp) confirmInp.required = uiState.authMode === 'signup';
+    if (passInp) passInp.setAttribute('autocomplete', uiState.authMode === 'signup' ? 'new-password' : 'current-password');
+    if (submitBtn) {
+      submitBtn.textContent = uiState.authMode === 'signup'
+        ? '⚔️ 계정 생성하고 대륙 입장'
+        : '🔑 로그인하고 대륙 입장';
+    }
+  }
+
+  function openAuthModal(mode) {
+    setAuthMode(mode || 'login');
+    const modal = document.getElementById('auth-modal');
+    const uInp = document.getElementById('auth-username');
+    if (modal) modal.classList.remove('hidden');
+    if (uInp) {
+      setTimeout(function () { uInp.focus(); }, 60);
+    }
+  }
+
+  function closeAuthModal() {
+    const modal = document.getElementById('auth-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function showAuthError(msg) {
+    const errEl = document.getElementById('auth-error');
+    if (!errEl) return;
+    errEl.textContent = msg;
+    errEl.classList.remove('hidden');
+  }
+
+  function setAuthSubmitting(busy) {
+    const btn = document.getElementById('btn-auth-submit');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    if (busy) {
+      btn.textContent = uiState.authMode === 'signup' ? '⏳ 계정 생성 중...' : '⏳ 로그인 중...';
+    } else {
+      setAuthMode(uiState.authMode);
+    }
+  }
+
+  function renderSetupCapitalGrid(state) {
+    const grid = document.getElementById('setup-capital-grid');
+    const fullNotice = document.getElementById('setup-full-notice');
+    const formEl = document.getElementById('setup-form');
+    const subEl = document.getElementById('setup-subtitle');
+    if (!grid) return;
+
+    const emptySlots = PTE.Engine.getEmptyCapitals(state);
+    const occupiedCount = PTE.Engine.getOccupiedCapitalsCount(state);
+
+    if (subEl) {
+      subEl.textContent = '현재 참여 영주 ' + occupiedCount + ' / ' + PTE.Config.MAX_PLAYERS + '명 · 남은 빈 본성 ' + emptySlots.length + '곳';
+    }
+
+    if (emptySlots.length === 0) {
+      if (fullNotice) fullNotice.classList.remove('hidden');
+      if (formEl) formEl.classList.add('hidden');
+      return;
+    }
+
+    if (fullNotice) fullNotice.classList.add('hidden');
+    if (formEl) formEl.classList.remove('hidden');
+
+    // 선택된 본성이 방금 점유되었다면 자동으로 복귀
+    if (uiState.selectedSetupCapitalId !== 'auto') {
+      const stillEmpty = emptySlots.some(function (s) { return s.capitalId === uiState.selectedSetupCapitalId; });
+      if (!stillEmpty) uiState.selectedSetupCapitalId = 'auto';
+    }
+
+    let html =
+      '<button type="button" class="capital-slot-btn ' + (uiState.selectedSetupCapitalId === 'auto' ? 'selected' : '') + '" data-pick-capital="auto">' +
+        '<div class="capital-slot-head">✨ 자동 배정</div>' +
+        '<div class="capital-slot-sub">빈 본성 자동 선택</div>' +
+      '</button>';
+
+    PTE.Config.CAPITAL_SLOTS.forEach(function (slot) {
+      const rt = state.castles[slot.capitalId];
+      const owner = rt && rt.ownerId ? state.lords[rt.ownerId] : null;
+      const isOccupied = !!(rt && rt.ownerId);
+      const isSelected = uiState.selectedSetupCapitalId === slot.capitalId;
+      html +=
+        '<button type="button" class="capital-slot-btn ' + (isSelected ? 'selected ' : '') + (isOccupied ? 'occupied' : '') + '" ' +
+          'data-pick-capital="' + slot.capitalId + '" ' + (isOccupied ? 'disabled' : '') + '>' +
+          '<div class="capital-slot-head"><span class="lord-dot" style="background:' + (isOccupied ? '#64748b' : slot.color) + '"></span>' + slot.regionLabel.replace(' 본성지', '') + '</div>' +
+          '<div class="capital-slot-sub">' + (isOccupied ? '🔒 ' + escapeHtml(owner ? owner.kingdomName : '점유됨') : '입장 가능') + '</div>' +
+        '</button>';
+    });
+
+    grid.innerHTML = html;
+  }
+
+  function selectSetupCapital(capId, state) {
+    uiState.selectedSetupCapitalId = capId || 'auto';
+    if (state) renderSetupCapitalGrid(state);
+  }
+
+  function openSetupModal(state) {
+    const modal = document.getElementById('setup-modal');
+    const errEl = document.getElementById('setup-error');
+    const kInput = document.getElementById('input-kingdom-name');
+    const pInput = document.getElementById('input-player-name');
+    if (errEl) errEl.classList.add('hidden');
+    if (kInput && !kInput.value) kInput.value = '';
+    if (pInput && !pInput.value) pInput.value = '';
+    uiState.selectedSetupCapitalId = 'auto';
+    if (state) renderSetupCapitalGrid(state);
+    if (modal) modal.classList.remove('hidden');
+    if (kInput && PTE.Engine.getEmptyCapitals(state).length > 0) {
+      setTimeout(function () { kInput.focus(); }, 60);
+    }
+  }
+
+  function refreshSetupModal(state) {
+    const modal = document.getElementById('setup-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderSetupCapitalGrid(state);
+    }
+  }
+
+  function closeSetupModal() {
+    const modal = document.getElementById('setup-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function showSetupError(msg) {
+    const errEl = document.getElementById('setup-error');
+    if (!errEl) return;
+    errEl.textContent = msg;
+    errEl.classList.remove('hidden');
+  }
+
+  function setSetupSubmitting(busy) {
+    const btn = document.getElementById('btn-setup-submit');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.textContent = busy ? '⏳ 빈 본성 배정 중...' : '⚔️ 빈 본성 차지하고 게임 시작하기';
+  }
+
+  function renderHostAdminModalBody(state) {
+    const bodyEl = document.getElementById('host-admin-body');
+    if (!bodyEl) return;
+    const isPre = !!(state.season && state.season.isPreseason);
+    const cheatOn = !!(state.season && state.season.cheatPanelEnabled);
+    const lords = Object.keys(state.lords || {}).map(function (uid) { return state.lords[uid]; });
+    const kstNowStr = PTE.Engine.getCurrentKstLabel(state);
+
+    let playersHtml = '';
+    if (lords.length === 0) {
+      playersHtml = '<div class="text-muted" style="font-size:12px;">아직 입장한 플레이어가 없습니다.</div>';
+    } else {
+      lords.forEach(function (l) {
+        const slot = PTE.State.getCapitalSlotById(l.capitalId);
+        const isHostRow = state.season.hostUid === l.id;
+        playersHtml +=
+          '<div class="host-player-row">' +
+            '<div>' +
+              '<span class="lord-dot" style="background:' + l.color + '"></span>' +
+              '<b>' + escapeHtml(l.name) + '</b> <span class="text-gold">[' + escapeHtml(l.kingdomName) + ']</span>' +
+              (isHostRow ? ' <span class="badge badge-gold">👑 방장</span>' : '') +
+            '</div>' +
+            '<span class="text-sub" style="font-size:11.5px;">' + (slot ? slot.regionLabel : l.capitalId) + ' · @' + escapeHtml(l.username || 'user') + '</span>' +
+          '</div>';
+      });
+    }
+
+    bodyEl.innerHTML =
+      '<div class="host-section">' +
+        '<div class="host-section-title">' +
+          '<span>🗓️ 시즌 모드 전환 (프리시즌 / 정규 시즌)</span>' +
+          '<span class="badge ' + (isPre ? 'badge-protected' : 'badge-gold') + '">' + (isPre ? '🧪 프리시즌 (테스트 중)' : '🏆 정규 시즌 진행') + '</span>' +
+        '</div>' +
+        '<p class="text-sub" style="margin:0 0 8px;font-size:12px;">현재 KST 시각: <b>' + kstNowStr + '</b><br/>' +
+          '• <b>프리시즌</b>: 일요일 22:00 오프시즌 제한 없이 언제든 자유롭게 테스트 가능<br/>' +
+          '• <b>정규 시즌</b>: 매주 월 08:00 ~ 일 22:00(KST) 주간 시즌제 · 일 22:00 오프시즌 정산 정상 적용</p>' +
+        '<div class="host-mode-row">' +
+          '<button type="button" class="btn ' + (isPre ? 'btn-gold' : '') + '" data-host-action="set-preseason" ' + (isPre ? 'disabled' : '') + '>🧪 프리시즌 (테스트 모드) 켜기</button>' +
+          '<button type="button" class="btn ' + (!isPre ? 'btn-emerald' : '') + '" data-host-action="set-regular" ' + (!isPre ? 'disabled' : '') + '>🏆 정규 시즌 모드 전환</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="host-section">' +
+        '<div class="host-section-title">' +
+          '<span>🧪 테스트용 치트 패널 (방장 화면 전용)</span>' +
+          '<span class="badge ' + (cheatOn ? 'badge-emerald' : '') + '">' + (cheatOn ? 'ON' : 'OFF') + '</span>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">' +
+          '<span class="text-sub" style="font-size:12px;">일반 친구들에게는 절대 보이지 않으며, 켰을 때만 방장 화면 우측 상단에 테스트 치트 패널이 표시됩니다.</span>' +
+          '<button type="button" class="btn ' + (cheatOn ? 'btn-crimson' : 'btn-gold') + ' btn-sm" data-host-action="toggle-cheat">' +
+            (cheatOn ? '🔒 테스트 치트 패널 끄기' : '🧪 테스트 치트 패널 켜기') +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="host-danger-box">' +
+        '<div class="host-section-title" style="color:#fca5a5;">' +
+          '<span>🧹 테스트 종료 및 제1시즌 깔끔 초기화</span>' +
+          '<span class="badge badge-crimson">시즌 1 정식 개막 대비</span>' +
+        '</div>' +
+        '<p class="text-sub" style="margin:0 0 10px;font-size:12px;">' +
+          '• <b>유지되는 항목</b>: 이미 가입해 본성 자리를 잡은 친구들의 <b>계정 · 나라 이름 · 영주 이름 · 본성 위치</b><br/>' +
+          '• <b>초기화되는 항목</b>: 모든 자원(1,500G/구리 180개 리셋) · 장비 · 광산 · 연구 · 중립 성 점령 상태 · 점수 · 칭호 · 명예의 전당<br/>' +
+          '• 실행 시 치트 패널이 자동 OFF되고 <b>정규 시즌 모드</b>로 전환됩니다. (일 22:00~월 08:00에 실행하면 월 08:00 제1시즌 자동 개막 대기 상태 진입)</p>' +
+        '<button type="button" class="btn btn-crimson" data-host-action="reset-season-1" style="width:100%;">⚔️ 테스트 종료 및 제1시즌 깔끔 초기화 실행</button>' +
+      '</div>' +
+
+      '<div class="host-section" style="margin-bottom:0;">' +
+        '<div class="host-section-title">' +
+          '<span>👥 현재 대륙 참여 영주 목록</span>' +
+          '<span class="badge badge-gold">' + lords.length + ' / ' + PTE.Config.MAX_PLAYERS + '명</span>' +
+        '</div>' +
+        '<div class="host-player-list">' + playersHtml + '</div>' +
+      '</div>';
+  }
+
+  function openHostAdminModal(state) {
+    if (!state || !state.isHost) return;
+    const modal = document.getElementById('host-admin-modal');
+    if (!modal) return;
+    renderHostAdminModalBody(state);
+    modal.classList.remove('hidden');
+  }
+
+  function refreshHostAdminModal(state) {
+    const modal = document.getElementById('host-admin-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderHostAdminModalBody(state);
+    }
+  }
+
+  function closeHostAdminModal() {
+    const modal = document.getElementById('host-admin-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function renderSpectatorTabPlaceholder(tabLabel) {
+    return (
+      '<div class="panel panel-gold" style="text-align:center;padding:38px 20px;">' +
+        '<div style="font-size:36px;margin-bottom:8px;">👁️</div>' +
+        '<h3 style="margin:0 0 8px;color:var(--gold);font-family:var(--font-display);">관전 모드 — ' + tabLabel + ' 이용 불가</h3>' +
+        '<p class="text-sub" style="margin:0 0 16px;font-size:13px;">대륙 8인 정원이 모두 마감되어 현재 관전 모드로 접속 중입니다.<br/>대륙 지도, 실시간 통합 랭킹, 대륙 속보 및 명예의 전당을 실시간으로 관람할 수 있습니다.</p>' +
+        '<button type="button" class="btn btn-gold" data-nav-jump="map">🗺️ 대륙 지도로 돌아가기</button>' +
+      '</div>'
+    );
+  }
+
+  // ========================
+  // 1. 상단 HUD & 방장/관전 배너
+  // ========================
+
+  function renderHud(state) {
+    const player = PTE.Engine.getMyLord(state);
+    const isSpectator = !!state.isSpectator || !player;
+    const isPreseason = !!(state.season && state.season.isPreseason);
+    const isOffseason = !isPreseason && state.season.status === 'offseason';
+    const isFinalDay = PTE.Engine.isFinalDayDoubleScore(state);
+    const kstNowStr = PTE.Engine.getCurrentKstLabel(state);
+    const remSec = PTE.Engine.getSeasonRemainingSeconds(state);
+    const offRemSec = PTE.Engine.getOffseasonRemainingSeconds(state);
+    const next08Sec = PTE.Engine.getSecondsUntilNextDaily08Kst(state);
+    const occupiedCount = PTE.Engine.getOccupiedCapitalsCount(state);
+
+    // 방장 관리 버튼 및 테스트 치트 패널 노출 제어 (일반 유저에게는 완전 숨김)
+    const hostBtn = document.getElementById('btn-open-host-admin');
+    if (hostBtn) {
+      hostBtn.classList.toggle('hidden', !state.isHost);
+    }
+    const showCheatPanel = !!(state.isHost && state.season && state.season.cheatPanelEnabled);
+    const testPanel = document.getElementById('balance-test-panel');
+    if (testPanel) {
+      testPanel.classList.toggle('hidden', !showCheatPanel);
+    }
+    const topHud = document.getElementById('top-hud');
+    if (topHud) {
+      topHud.classList.toggle('has-cheat-panel', showCheatPanel);
+      topHud.classList.toggle('champion-hud-glow', !!(player && PTE.Engine.isPrevChampion(state, player.id)));
+    }
+
+    // 계정 칩 (로그인 시 표시)
+    const accChip = document.getElementById('hud-account-chip');
+    const accName = document.getElementById('hud-account-name');
+    if (accChip && accName) {
+      if (state.myUid) {
+        accChip.classList.remove('hidden');
+        accName.textContent = (state.isHost ? '👑 ' : '🪪 ') + (state.myUsername || '영주');
+      } else {
+        accChip.classList.add('hidden');
+      }
+    }
+
+    // 관전 모드 배너
+    const specBanner = document.getElementById('spectator-banner');
+    if (specBanner) {
+      if (state.isSpectator) {
+        specBanner.innerHTML =
+          '<div>' +
+            '<b style="color:#7dd3fc;font-size:14px;">👁️ 관전 모드 접속 중 (대륙 정원 ' + occupiedCount + '/' + PTE.Config.MAX_PLAYERS + '명)</b>' +
+            '<div class="text-sub" style="font-size:12px;">대륙 지도, 실시간 통합 랭킹, 대륙 속보 및 명예의 전당을 실시간으로 관람하고 있습니다.</div>' +
+          '</div>';
+        specBanner.classList.remove('hidden');
+      } else {
+        specBanner.classList.add('hidden');
+      }
+    }
+
+    const playerIsChamp = !!(player && PTE.Engine.isPrevChampion(state, player.id));
+    const crest = document.getElementById('hud-brand-crest');
+    if (crest) {
+      crest.textContent = playerIsChamp ? '👑' : '⚜';
+    }
+
+    const brandTitle = document.getElementById('hud-brand-title');
+    if (brandTitle) {
+      const kName = player && player.kingdomName ? player.kingdomName : 'PROTECT THE EMPIRE';
+      brandTitle.textContent = (playerIsChamp ? '👑 ' : '') + kName;
+    }
+
+    const seasonTimer = document.getElementById('hud-season-timer');
+    if (seasonTimer) {
+      if (isPreseason) {
+        seasonTimer.className = 'season-timer-pill preseason';
+        seasonTimer.textContent = '🧪 프리시즌 (테스트 중) · ' + occupiedCount + '/8명';
+      } else if (isOffseason) {
+        seasonTimer.className = 'season-timer-pill offseason';
+        const waitLabel = state.season.number === 1 && !state.season.pendingSettlement
+          ? '제1시즌 개막(월 08:00)까지 '
+          : '다음 시즌(월 08:00)까지 ';
+        seasonTimer.textContent = '🌙 오프시즌 · ' + waitLabel + fmtTime(offRemSec);
+      } else {
+        seasonTimer.className = 'season-timer-pill' + (isFinalDay ? ' final-day' : '');
+        seasonTimer.textContent =
+          '제' + state.season.number + '시즌 · 종료까지 ' + fmtSeasonCountdown(remSec) +
+          (isFinalDay ? ' 🔥 결전의 날 2배!' : '');
+      }
+    }
+
+    const seasonInfo = document.getElementById('hud-season-info');
+    if (seasonInfo) {
+      const lordPrefix = player && player.name
+        ? (playerIsChamp ? '👑 ' : '') + '영주 ' + player.name + ' · '
+        : (state.isSpectator ? '👁️ 관전자 · ' : '');
+      seasonInfo.textContent =
+        lordPrefix + kstNowStr + ' · 참여 ' + occupiedCount + '/' + PTE.Config.MAX_PLAYERS + '명' +
+        (isOffseason ? ' · 오프시즌' : ' · 다음 08:00 충전 ' + fmtTime(next08Sec));
+    }
+
+    const titlePill = document.getElementById('hud-active-title');
+    const activeBuff = player ? PTE.Engine.getLordActiveTitleBuff(player) : null;
+    if (titlePill) {
+      if (activeBuff) {
+        titlePill.textContent = activeBuff.icon + ' ' + activeBuff.name + ' (' + activeBuff.effectLabel.replace(' (+황금 꾸미기)', '') + ')';
+        titlePill.classList.remove('hidden');
+      } else {
+        titlePill.classList.add('hidden');
+      }
+    }
+
+    renderOffseasonBanner(state);
+
+    const animOn = !!(state.settings && state.settings.showBattleAnim);
+    const hudAnimCb = document.getElementById('hud-toggle-anim');
+    const hudAnimLbl = document.getElementById('hud-anim-label');
+    if (hudAnimCb) hudAnimCb.checked = animOn;
+    if (hudAnimLbl) hudAnimLbl.textContent = '🎬 전투 연출 ' + (animOn ? 'ON' : 'OFF');
+
+    const hudOreSaleBtn = document.getElementById('btn-open-ore-sale');
+    const strip = document.getElementById('hud-resources');
+
+    if (isSpectator) {
+      if (hudOreSaleBtn) hudOreSaleBtn.classList.add('hidden');
+      if (strip) {
+        strip.innerHTML =
+          '<div class="res-pill">' +
+            '<div class="res-top"><span>👁️ 관전 모드</span><span class="res-rate">실시간</span></div>' +
+            '<div class="res-val text-gold">' + occupiedCount + ' / ' + PTE.Config.MAX_PLAYERS + ' 영주</div>' +
+          '</div>';
+      }
+      return;
+    }
+
+    if (hudOreSaleBtn) {
+      hudOreSaleBtn.classList.remove('hidden');
+      const oreSale = PTE.Engine.getOreSaleOverview(state, player.id);
+      hudOreSaleBtn.textContent = oreSale.totalSellableGold > 0
+        ? '💰 하위 광물 판매 (+' + fmt(oreSale.totalSellableGold) + 'G)'
+        : '💰 하위 광물 판매';
+    }
+
+    const rates = PTE.Engine.getMiningRatesPerMin(player);
+    const taxMin = PTE.Engine.getTaxIncomePerMin(state, player.id);
+    const taxPct = Math.min(100, (state.taxTimer / PTE.Config.TAX_TICK_SECONDS) * 100);
+    const curTroops = PTE.Engine.getTotalTroops(player.troops);
+    const maxTroops = PTE.Engine.getLordMaxTroops(player);
+    const dailyGrant = PTE.Engine.getLordDailyChargeGrant(player);
+    const maxStoredCharges = PTE.Engine.getLordMaxStoredCharges(player);
+    const armyPower = PTE.Engine.computeArmyPower(player, false);
+
+    let orePillsHtml = '';
+    PTE.Config.MINERAL_ORDER.forEach(function (mId, idx) {
+      const mc = PTE.Config.MINERALS[mId];
+      const amt = player.ores[mId] || 0;
+      const rt = rates[mId] || 0;
+      const unlocked = idx < 3 || amt > 0 || rt > 0 || (player.forgeStages[mId] || 0) > 0;
+      if (!unlocked) return;
+      orePillsHtml +=
+        '<div class="res-pill res-pill-desktop-only clickable" data-action="open-ore-sale" title="클릭하여 8종 광석 현황 및 하위 광물 판매 창 열기" style="border-color:' + mc.color + '66">' +
+          '<div class="res-top"><span>' + mc.icon + ' ' + mc.name + '</span><span class="res-rate">+' + rt + '/분</span></div>' +
+          '<div class="res-val" style="color:' + mc.color + '">' + fmt(amt) + '</div>' +
+        '</div>';
+    });
+
+    const hiTierIdx = PTE.Engine.getHighestUnlockedForgeTier(player);
+    const hiMineralId = PTE.Config.MINERAL_ORDER[hiTierIdx] || 'copper';
+    const hiMc = PTE.Config.MINERALS[hiMineralId];
+    const hiAmt = player.ores[hiMineralId] || 0;
+    const mobileOrePillHtml =
+      '<div class="res-pill res-pill-mobile-only clickable" data-action="open-ore-sale" style="border-color:' + hiMc.color + '88">' +
+        '<div class="res-top"><span>' + hiMc.icon + ' ' + hiMc.name + '</span><span class="res-rate">전체▾</span></div>' +
+        '<div class="res-val" style="color:' + hiMc.color + '">' + fmt(hiAmt) + '</div>' +
+      '</div>';
+
+    if (strip) {
+      strip.innerHTML =
+        '<div class="res-pill gold-pill">' +
+          '<div class="res-top"><span>💰 골드</span><span class="res-rate">+' + fmt(taxMin) + '/분</span></div>' +
+          '<div class="res-val text-gold">' + fmt(player.gold) + '</div>' +
+          '<div class="tax-progress-track"><div class="tax-progress-fill" style="width:' + taxPct.toFixed(1) + '%"></div></div>' +
+        '</div>' +
+        orePillsHtml +
+        mobileOrePillHtml +
+        '<div class="res-pill res-pill-desktop-only">' +
+          '<div class="res-top"><span>⚔️ 병력</span><span class="text-sub">충전 ' + player.dailyCharges + '/' + maxStoredCharges + ' (일+' + dailyGrant + ')</span></div>' +
+          '<div class="res-val ' + (curTroops === 0 ? 'text-crimson' : '') + '">' + curTroops + ' / ' + maxTroops + '</div>' +
+        '</div>' +
+        '<div class="res-pill res-pill-mobile-only clickable" data-nav-jump="barracks">' +
+          '<div class="res-top"><span>🎺 충전권</span><span class="res-rate">병력 ' + curTroops + '</span></div>' +
+          '<div class="res-val ' + (player.dailyCharges === 0 ? 'text-crimson' : 'text-emerald') + '">' + player.dailyCharges + ' / ' + maxStoredCharges + '</div>' +
+        '</div>' +
+        '<div class="res-pill res-pill-desktop-only">' +
+          '<div class="res-top"><span>🔥 현재 전투력</span></div>' +
+          '<div class="res-val text-gold">' + fmt(armyPower) + '</div>' +
+        '</div>';
+    }
+  }
+
+  function renderOffseasonBanner(state) {
+    const banner = document.getElementById('offseason-banner');
+    if (!banner) return;
+    if (!state.season || state.season.isPreseason || state.season.status !== 'offseason') {
+      banner.classList.add('hidden');
+      return;
+    }
+
+    const offRem = PTE.Engine.getOffseasonRemainingSeconds(state);
+    const isSeasonOnePreLaunch = state.season.number === 1 && !state.season.pendingSettlement;
+    const me = PTE.Engine.getMyLord(state);
+    const pendingChoices = me ? me.pendingTitleChoices : null;
+    const preBuffId = me ? me.preselectedTitleBuffId : null;
+    const hasChoices = !!(pendingChoices && pendingChoices.choices && pendingChoices.choices.length >= 2);
+    const preBuff = preBuffId ? PTE.Config.TITLE_BUFF_OPTIONS[preBuffId] : null;
+
+    let titleStatusText = '';
+    if (isSeasonOnePreLaunch) {
+      titleStatusText = '방장이 제1시즌 정식 개막을 준비했습니다.';
+    } else if (hasChoices) {
+      titleStatusText = preBuff
+        ? '사전 선택 칭호: <b class="text-gold">' + preBuff.icon + ' ' + preBuff.name + '</b>'
+        : '<b class="text-crimson">다관왕 칭호 미선택 (개막 전 미리 선택 가능)</b>';
+    } else if (preBuff) {
+      titleStatusText = '다음 시즌 적용 칭호: <b class="text-gold">' + preBuff.icon + ' ' + preBuff.name + '</b>';
+    } else {
+      titleStatusText = '다음 시즌 적용 칭호: 없음';
+    }
+
+    const headingText = isSeasonOnePreLaunch
+      ? '🌅 제1시즌 정식 개막 대기 중 (오프시즌 · 월요일 08:00 KST 개막)'
+      : '🌙 제' + state.season.number + '시즌 종료 · 오프시즌 정산 및 준비 기간 (일 22:00 ~ 월 08:00 KST)';
+    const nextSeasonLabel = isSeasonOnePreLaunch ? '제1시즌' : '제' + (state.season.number + 1) + '시즌';
+
+    banner.innerHTML =
+      '<div>' +
+        '<div style="font-family:var(--font-display);font-size:15px;font-weight:700;color:#cfe0ff;">' +
+          headingText +
+        '</div>' +
+        '<div class="text-sub" style="font-size:12.5px;margin-top:2px;">' +
+          nextSeasonLabel + ' 자동 개막까지 <b class="text-gold">' + fmtTime(offRem) + '</b> · ' + titleStatusText +
+        '</div>' +
+      '</div>' +
+      '<div class="offseason-actions">' +
+        (hasChoices
+          ? '<button type="button" class="btn btn-gold btn-sm" data-ui-action="open-preselect-title">🎖️ ' + (preBuff ? '사전 칭호 변경' : '다음 시즌 칭호 미리 선택') + '</button>'
+          : '') +
+        (state.season.pendingSettlement
+          ? '<button type="button" class="btn btn-sm" data-ui-action="reopen-settlement">🏆 정산 결과 보기</button>'
+          : '') +
+        '<button type="button" class="btn btn-sm" data-nav-jump="hof">🏛️ 명예의 전당</button>' +
+      '</div>';
+    banner.classList.remove('hidden');
+  }
+
+  // ========================
+  // 2. 탭 1: 대륙 지도 (황금 본성 + 도전자 불꽃 + 확장 랭킹판)
+  // ========================
+
+  function renderMapSvg(state) {
+    const castles = PTE.Config.CASTLES_MAP;
+    const byId = {};
+    castles.forEach(function (c) { byId[c.id] = c; });
+
+    const drawnEdges = {};
+    let edgesSvg = '';
+    castles.forEach(function (c) {
+      c.neighbors.forEach(function (nId) {
+        const key = c.id < nId ? c.id + '_' + nId : nId + '_' + c.id;
+        if (drawnEdges[key]) return;
+        drawnEdges[key] = true;
+        const other = byId[nId];
+        const isGrandEdge = c.type === 'grand' || other.type === 'grand';
+        edgesSvg +=
+          '<line x1="' + c.x + '" y1="' + c.y + '" x2="' + other.x + '" y2="' + other.y + '" ' +
+          'stroke="' + (isGrandEdge ? 'rgba(217,178,82,0.32)' : 'rgba(130,145,175,0.22)') + '" ' +
+          'stroke-width="' + (isGrandEdge ? '2.2' : '1.4') + '" ' +
+          'stroke-dasharray="' + (isGrandEdge ? '' : '4 4') + '" />';
+      });
+    });
+
+    let nodesSvg = '';
+    castles.forEach(function (cfg) {
+      const rt = state.castles[cfg.id];
+      const owner = rt.ownerId ? state.lords[rt.ownerId] : null;
+      const isEmptyCap = cfg.type === 'capital' && !owner;
+      const fillColor = isEmptyCap ? '#2a303d' : (owner ? owner.color : '#475166');
+      const isSelected = uiState.selectedCastleId === cfg.id;
+      const r = PTE.Config.CASTLE_TYPES[cfg.type].radius;
+      const castleName = PTE.Engine.getCastleName(state, cfg.id);
+      const isChampCapital = cfg.type === 'capital' && owner && PTE.Engine.isPrevChampion(state, owner.id);
+      const chalRem = PTE.Engine.getChallengerBuffRemainingSec(state, cfg.id);
+      const shieldRem = PTE.Engine.getCastleShieldRemainingSec(state, cfg.id);
+
+      let champAuraSvg = '';
+      if (isChampCapital) {
+        champAuraSvg =
+          '<circle cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + (r + 16) + '" fill="url(#champGlow)" />' +
+          '<circle class="champion-aura-ring" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + (r + 8) + '" />' +
+          '<circle class="champion-orbit-ring" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + (r + 13) + '" />' +
+          '<text class="champion-sparkle" x="' + (cfg.x - r - 8) + '" y="' + (cfg.y - r + 2) + '" font-size="11">✦</text>' +
+          '<text class="champion-sparkle" x="' + (cfg.x + r + 2) + '" y="' + (cfg.y - r + 4) + '" font-size="10" style="animation-delay:0.5s">✦</text>' +
+          '<text class="champion-sparkle" x="' + (cfg.x + r + 5) + '" y="' + (cfg.y + r - 2) + '" font-size="9" style="animation-delay:1s">✦</text>' +
+          '<text x="' + cfg.x + '" y="' + (cfg.y - r - 6) + '" text-anchor="middle" font-size="14">👑</text>';
+      }
+
+      let shapeSvg = '';
+      if (isEmptyCap) {
+        shapeSvg =
+          '<circle class="castle-body" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + r + '" fill="#262c38" stroke="#64748b" stroke-width="2" stroke-dasharray="4 3" />' +
+          '<text x="' + cfg.x + '" y="' + (cfg.y + 5) + '" text-anchor="middle" font-size="13" opacity="0.85">🔒</text>';
+      } else if (cfg.type === 'capital') {
+        shapeSvg =
+          '<circle class="castle-body" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + r + '" fill="' + (isChampCapital ? '#e8b93c' : fillColor) + '" stroke="' + (isChampCapital ? '#fff4b8' : '#fff4cc') + '" stroke-width="' + (isChampCapital ? '3.5' : '2.5') + '" />' +
+          '<text x="' + cfg.x + '" y="' + (cfg.y + 5) + '" text-anchor="middle" font-size="14">' + (isChampCapital ? '🏛️' : '🏰') + '</text>';
+      } else if (cfg.type === 'grand') {
+        shapeSvg =
+          '<circle cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + (r + 5) + '" fill="none" stroke="rgba(232,190,89,0.45)" stroke-width="1.5" />' +
+          '<circle class="castle-body" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + r + '" fill="' + fillColor + '" stroke="#f5d276" stroke-width="2.2" />' +
+          '<text x="' + cfg.x + '" y="' + (cfg.y + 5) + '" text-anchor="middle" font-size="13">👑</text>';
+      } else {
+        shapeSvg =
+          '<circle class="castle-body" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + r + '" fill="' + fillColor + '" stroke="#cbd5e1" stroke-width="1.4" />' +
+          '<text x="' + cfg.x + '" y="' + (cfg.y + 4) + '" text-anchor="middle" font-size="10">🏯</text>';
+      }
+
+      // '제국에 도전한 자' 불꽃/깃발 + 성벽 보호막 표시
+      let challengerSvg = '';
+      if (chalRem > 0) {
+        challengerSvg =
+          '<g>' +
+            '<rect x="' + (cfg.x - 32) + '" y="' + (cfg.y - r - 23) + '" width="64" height="17" rx="8" fill="rgba(180,46,16,0.92)" stroke="#ffb454" stroke-width="1.2" />' +
+            '<text x="' + cfg.x + '" y="' + (cfg.y - r - 11) + '" text-anchor="middle" fill="#fff2cf" font-size="9.5" font-weight="700">🔥🚩 ' + fmtMinSec(chalRem) + '</text>' +
+          '</g>';
+      } else if (shieldRem > 0) {
+        challengerSvg =
+          '<g>' +
+            '<circle cx="' + (cfg.x + r - 2) + '" cy="' + (cfg.y - r + 2) + '" r="8" fill="rgba(26,74,132,0.95)" stroke="#7cc8ff" stroke-width="1.2" />' +
+            '<text x="' + (cfg.x + r - 2) + '" y="' + (cfg.y - r + 5) + '" text-anchor="middle" font-size="9">🛡️</text>' +
+          '</g>';
+      }
+
+      const selRing = isSelected
+        ? '<circle class="castle-selected-ring" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + (r + 8) + '" />'
+        : '';
+
+      const labelY = cfg.y + r + 13;
+      const baseShort = isEmptyCap
+        ? '빈 본성'
+        : (cfg.type === 'capital' && owner && owner.id === state.myUid
+          ? escapeHtml(castleName) + ' (나)'
+          : escapeHtml(castleName));
+      const shortName = (isChampCapital ? '👑 ' : '') + baseShort;
+
+      nodesSvg +=
+        '<g class="castle-node ' + (isEmptyCap ? 'is-empty-capital' : '') + '" data-castle-id="' + cfg.id + '">' +
+          '<circle class="castle-hit-area" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + Math.max(26, r + 12) + '" />' +
+          champAuraSvg +
+          selRing +
+          shapeSvg +
+          challengerSvg +
+          '<text x="' + cfg.x + '" y="' + labelY + '" text-anchor="middle" fill="' +
+            (isEmptyCap ? '#8a94a6' : (isChampCapital ? '#fff0a6' : (cfg.type === 'grand' ? '#ffe08a' : (owner && owner.id === state.myUid ? '#ffd770' : '#cfd6e3')))) +
+            '" font-size="' + (cfg.type === 'small' ? '9.5' : '11') + '" font-weight="' + (cfg.type === 'small' || isEmptyCap ? '500' : '700') + '" ' +
+            'paint-order="stroke" stroke="#0b0d12" stroke-width="3">' +
+            shortName +
+          '</text>' +
+        '</g>';
+    });
+
+    const zoomPct = Math.round(getEffectiveMapZoom() * 100);
+    return (
+      '<svg class="continent-svg" style="width:' + zoomPct + '%;" viewBox="0 0 1000 640" xmlns="http://www.w3.org/2000/svg">' +
+        '<defs>' +
+          '<radialGradient id="landGrad" cx="50%" cy="50%" r="55%">' +
+            '<stop offset="0%" stop-color="#2c2924" />' +
+            '<stop offset="65%" stop-color="#1d212b" />' +
+            '<stop offset="100%" stop-color="#131722" />' +
+          '</radialGradient>' +
+          '<radialGradient id="champGlow" cx="50%" cy="50%" r="50%">' +
+            '<stop offset="0%" stop-color="rgba(255,220,100,0.65)" />' +
+            '<stop offset="65%" stop-color="rgba(232,175,55,0.22)" />' +
+            '<stop offset="100%" stop-color="rgba(232,175,55,0)" />' +
+          '</radialGradient>' +
+        '</defs>' +
+        '<path d="M 110,120 Q 280,22 500,20 Q 730,22 890,115 Q 980,230 965,330 Q 960,460 870,545 Q 700,622 500,620 Q 290,620 130,540 Q 32,450 38,320 Q 42,205 110,120 Z" ' +
+          'fill="url(#landGrad)" stroke="rgba(180,145,75,0.4)" stroke-width="2.5" />' +
+        '<ellipse cx="500" cy="320" rx="175" ry="125" fill="rgba(217,178,82,0.05)" stroke="rgba(217,178,82,0.22)" stroke-width="1.5" stroke-dasharray="6 4" />' +
+        '<text x="500" y="325" text-anchor="middle" fill="rgba(232,190,89,0.22)" font-family="Noto Serif KR, serif" font-size="16" font-weight="900" letter-spacing="4">중앙 황실령</text>' +
+        edgesSvg +
+        nodesSvg +
+      '</svg>'
+    );
+  }
+
+  function renderMapTab(state) {
+    const container = document.getElementById('view-map');
+    const selectedCfg = PTE.Engine.getCastleConfig(uiState.selectedCastleId) || PTE.Config.CASTLES_MAP[8];
+    const selectedName = PTE.Engine.getCastleName(state, selectedCfg.id);
+    const rt = state.castles[selectedCfg.id];
+    const owner = rt.ownerId ? state.lords[rt.ownerId] : null;
+    const isEmptyCap = selectedCfg.type === 'capital' && !owner;
+    const typeInfo = PTE.Config.CASTLE_TYPES[selectedCfg.type];
+    const player = PTE.Engine.getMyLord(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    const playerPower = player ? PTE.Engine.computeArmyPower(player, false) : 0;
+    const playerTroopsTotal = player ? PTE.Engine.getTotalTroops(player.troops) : 0;
+    const animOn = !!(state.settings && state.settings.showBattleAnim);
+    const isFinalDay = PTE.Engine.isFinalDayDoubleScore(state);
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const chalRem = PTE.Engine.getChallengerBuffRemainingSec(state, selectedCfg.id);
+    const shieldRem = PTE.Engine.getCastleShieldRemainingSec(state, selectedCfg.id);
+
+    const ownerIsChamp = owner && PTE.Engine.isPrevChampion(state, owner.id);
+    const ownerDisplay = isEmptyCap
+      ? '<span class="text-muted">🔒 빈 본성 (미입주 · 불가침)</span>'
+      : (owner
+        ? '<span class="lord-dot" style="background:' + owner.color + '"></span>' +
+          '<span class="' + (ownerIsChamp ? 'champion-name-badge' : '') + '">' +
+          (ownerIsChamp ? '👑 ' : '') + escapeHtml(owner.name || '미설정') + '</span>' +
+          (owner.kingdomName ? ' <small class="text-gold">(' + escapeHtml(owner.kingdomName) + ')</small>' : '')
+        : '중립 수비대');
+
+    const baseScoreHr = PTE.Config.SEASON_CONFIG.territoryScorePerHour[selectedCfg.type] || 0;
+    const effScoreHr = baseScoreHr * (isFinalDay ? 2 : 1);
+
+    let challengerNoteHtml = '';
+    if (chalRem > 0) {
+      challengerNoteHtml =
+        '<div class="challenger-box">' +
+          '🔥 <b>[제국에 도전한 자] 발동 중!</b><br/>' +
+          '해당 영토 세금 <b>2배</b> 적용 중 · 남은 시간 <b>' + fmtMinSec(chalRem) + '</b>' +
+        '</div>';
+    } else if (typeInfo.captureable && ownerIsChamp && owner.id !== myUid) {
+      challengerNoteHtml =
+        '<div class="challenger-box">' +
+          '👑 <b>직전 시즌 [제국의 황제] 소유 영토!</b><br/>' +
+          '공성전으로 탈취 시 1시간 동안 세금 <b>2배</b> [제국에 도전한 자] 버프가 발동됩니다.' +
+        '</div>';
+    }
+
+    let shieldNoteHtml = '';
+    if (shieldRem > 0) {
+      shieldNoteHtml =
+        '<div class="shield-box">' +
+          '🛡️ <b>점령 보호막 발동 중!</b> · 남은 시간 <b>' + fmtTime(shieldRem) + '</b> (보호막 종료 전 공격 불가)' +
+        '</div>';
+    }
+
+    let defenderHtml = '';
+    let actionBtnHtml = '';
+
+    if (isEmptyCap) {
+      defenderHtml =
+        '<div class="info-box" style="margin-top:8px;">' +
+          '<div class="info-label">빈 본성 (불가침 구역)</div>' +
+          '<div class="info-value text-sub" style="font-size:13px;">🔒 아직 영주가 입주하지 않은 빈 본성입니다.<br/><small class="text-muted">새로운 친구가 로그인하면 이 자리에 건국할 수 있으며, 다른 영주는 절대로 공격하거나 침범할 수 없습니다.</small></div>' +
+        '</div>';
+      actionBtnHtml = '<button class="btn" disabled style="width:100%;margin-top:10px;">🔒 빈 본성은 불가침 구역입니다</button>';
+    } else if (!typeInfo.captureable) {
+      defenderHtml =
+        '<div class="info-box" style="margin-top:8px;">' +
+          '<div class="info-label">보호 상태</div>' +
+          '<div class="info-value text-gold">🛡️ 본성은 절대 점령 불가' + (ownerIsChamp ? ' · 👑 제국의 황제 황금 본성' : '') + '</div>' +
+        '</div>';
+      actionBtnHtml = '<button class="btn" disabled style="width:100%;margin-top:10px;">본성은 공격할 수 없습니다</button>';
+    } else {
+      const intel = PTE.Engine.getCastleScoutIntel(state, selectedCfg.id, myUid);
+      const defSide = intel.defSide;
+      const defPower = PTE.Engine.computeSidePower(defSide);
+      const ratioTag = !player
+        ? '<span class="badge">관전</span>'
+        : (playerPower >= defPower * 1.1
+          ? '<span class="badge badge-emerald">우세 예상</span>'
+          : playerPower >= defPower * 0.85
+            ? '<span class="badge badge-gold">접전 예상</span>'
+            : '<span class="badge badge-crimson">열세 주의</span>');
+
+      let troopIntelHtml = '';
+      if (intel.mode === 'none') {
+        const totalDef = PTE.Engine.getTotalTroops(defSide.troops);
+        troopIntelHtml =
+          '<div class="info-box" style="margin-top:8px;font-size:12px;color:var(--text-sub);text-align:center;">' +
+            '🔭 <b>병종 구성 비공개</b> (추정 총 병력 약 ' + totalDef + '명)<br/>' +
+            '<small class="text-muted">[연구소 → 전투 · 병종 → 정찰망 구축] 연구 시 적 병종 비율이 공개됩니다.</small>' +
+          '</div>';
+      } else if (intel.mode === 'primary') {
+        const pCfg = PTE.Config.UNIT_TYPES[intel.primaryUnit];
+        troopIntelHtml =
+          '<div class="troop-mini-row">' +
+            '<div class="troop-chip">🔭 정찰망 Lv.' + intel.scoutLv + ' · 주력 병종: <b class="text-gold">' + pCfg.icon + ' ' + pCfg.name + ' 중심</b> (세부 비율 미확인)</div>' +
+          '</div>';
+      } else if (intel.mode === 'approx') {
+        troopIntelHtml =
+          '<div class="troop-mini-row">' +
+            '<div class="troop-chip">🛡️ 보병 <b>~' + intel.approxRatios.infantry + '%</b></div>' +
+            '<div class="troop-chip">🐎 기병 <b>~' + intel.approxRatios.cavalry + '%</b></div>' +
+            '<div class="troop-chip">🏹 궁병 <b>~' + intel.approxRatios.archer + '%</b></div>' +
+          '</div>';
+      } else {
+        troopIntelHtml =
+          '<div class="troop-mini-row">' +
+            '<div class="troop-chip">🛡️ 보병 <b>' + defSide.troops.infantry + '명</b> <small class="text-sub">(' + intel.exactRatios.infantry + '%)</small></div>' +
+            '<div class="troop-chip">🐎 기병 <b>' + defSide.troops.cavalry + '명</b> <small class="text-sub">(' + intel.exactRatios.cavalry + '%)</small></div>' +
+            '<div class="troop-chip">🏹 궁병 <b>' + defSide.troops.archer + '명</b> <small class="text-sub">(' + intel.exactRatios.archer + '%)</small></div>' +
+          '</div>';
+      }
+
+      defenderHtml =
+        '<div class="info-box" style="margin-top:8px;">' +
+          '<div class="info-label" style="display:flex;justify-content:space-between;">' +
+            '<span>수비군: ' + escapeHtml(defSide.name) + '</span>' + ratioTag +
+          '</div>' +
+          '<div class="info-value">예상 전투력: <span class="text-crimson">' + fmt(defPower) + '</span>' +
+            (player ? ' <span class="text-sub" style="font-size:12px;">(내 전투력 ' + fmt(playerPower) + ')</span>' : '') +
+          '</div>' +
+          troopIntelHtml +
+        '</div>';
+
+      if (state.isSpectator || !player) {
+        actionBtnHtml = '<button class="btn" disabled style="width:100%;margin-top:10px;">👁️ 관전 모드 — 실시간 관람 중</button>';
+      } else if (isOffseason) {
+        actionBtnHtml = '<button class="btn" disabled style="width:100%;margin-top:10px;">🌙 오프시즌 중 — 월요일 08:00 개막 후 공성 가능</button>';
+      } else if (rt.ownerId === myUid) {
+        const curDefTotal = PTE.Engine.getTotalTroops(defSide.troops);
+        const tgtDefTotal = defSide.targetTroops ? PTE.Engine.getTotalTroops(defSide.targetTroops) : curDefTotal;
+        actionBtnHtml =
+          '<div class="info-box" style="margin-top:8px;font-size:12px;display:flex;justify-content:space-between;align-items:center;">' +
+            '<span>✓ 아군 점령 영토 (세금·패권 점수 누적 중)</span>' +
+            '<b class="text-emerald">주둔 ' + fmt(curDefTotal) + ' / 목표 ' + fmt(tgtDefTotal) + '명</b>' +
+          '</div>' +
+          '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">🛡️ 수비 편성하기</button>';
+      } else if (shieldRem > 0) {
+        actionBtnHtml = '<button class="btn" disabled style="width:100%;margin-top:10px;">🛡️ 점령 보호막 발동 중 (' + fmtTime(shieldRem) + ' 남음)</button>';
+      } else if (playerTroopsTotal <= 0) {
+        actionBtnHtml =
+          '<button class="btn btn-gold" data-nav-jump="barracks" style="width:100%;margin-top:10px;">병력 전멸 — 훈련소에서 충전하기</button>';
+      } else {
+        actionBtnHtml =
+          '<div class="launch-anim-row">' +
+            '<span class="text-sub" style="font-size:12px;">공성전 전투 연출</span>' +
+            buildAnimSwitchHtml(animOn, '애니메이션 ' + (animOn ? 'ON' : 'OFF')) +
+          '</div>' +
+          '<button class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">⚔️ [' + escapeHtml(selectedName) + '] 공성전 출정</button>';
+      }
+    }
+
+    // 실시간 확장 랭킹판: 실제 참여 플레이어만 표시 (빈 본성 제외)
+    const rankings = PTE.Engine.getLordRankings(state);
+    let rankRows = '';
+    if (rankings.length === 0) {
+      rankRows = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:14px;">아직 건국한 영주가 없습니다.</td></tr>';
+    } else {
+      rankings.forEach(function (r, idx) {
+        const isMe = r.lord.id === myUid;
+        const champMark = r.isPrevChampion ? '👑 ' : '';
+        const displayName =
+          '<span class="' + (r.isPrevChampion ? 'champion-name-badge' : '') + '">' +
+            champMark + escapeHtml(r.lord.name || '미설정') +
+          '</span>' +
+          (r.lord.kingdomName
+            ? ' <small class="' + (isMe ? 'text-gold' : 'text-sub') + '">[' + escapeHtml(r.lord.kingdomName) + ']</small>'
+            : '');
+        const rowClasses = (isMe ? 'is-player ' : '') + (r.isPrevChampion ? 'is-champion' : '');
+        rankRows +=
+          '<tr class="' + rowClasses.trim() + '">' +
+            '<td><b>' + (idx + 1) + '</b></td>' +
+            '<td><span class="lord-dot" style="background:' + r.lord.color + '"></span>' + displayName + '</td>' +
+            '<td class="text-gold"><b>' + fmt(r.totalScore) + '</b></td>' +
+            '<td>' + fmt(r.territoryScore) + '</td>' +
+            '<td>' + fmt(r.mineScore) + '</td>' +
+            '<td>' + r.totalCastles + '</td>' +
+          '</tr>';
+      });
+    }
+
+    let chronHtml = '';
+    if (!state.chronicle || state.chronicle.length === 0) {
+      chronHtml = '<div class="chronicle-item">아직 기록된 대륙 속보가 없습니다.</div>';
+    } else {
+      state.chronicle.slice(0, 18).forEach(function (ev) {
+        chronHtml += '<div class="chronicle-item ' + ev.type + '">' + escapeHtml(ev.text) + '</div>';
+      });
+    }
+
+    const displayTax = isEmptyCap ? 0 : (typeInfo.taxPerTick * (chalRem > 0 ? PTE.Config.SEASON_CONFIG.challengerTaxMultiplier : 1));
+    const taxUnitLabel = PTE.Config.TAX_TICK_SECONDS === 60 ? '/분' : '/' + PTE.Config.TAX_TICK_SECONDS + '초';
+
+    const zoomPct = Math.round(getEffectiveMapZoom() * 100);
+    container.innerHTML =
+      '<div class="map-layout">' +
+        '<div class="map-stage-wrap">' +
+          '<div class="map-legend">' +
+            '<span class="legend-item">🏰 본성 (점령 불가)</span>' +
+            '<span class="legend-item">🔒 빈 본성 (입장 대기·불가침)</span>' +
+            '<span class="legend-item">🏯 소형 성 (10점/시)</span>' +
+            '<span class="legend-item">👑 대형 성 (30점/시)</span>' +
+            '<span class="legend-item">🔥🚩 제국에 도전한 자 (세금 2배)</span>' +
+            (isFinalDay ? '<span class="badge badge-crimson">🔥 결전의 날 (토 22:00~일 22:00) 영토 점수 2배!</span>' : '') +
+          '</div>' +
+          '<div class="map-zoom-toolbar">' +
+            '<span class="text-sub" style="font-size:11.5px;">👆 성 터치로 상세 확인 · 드래그로 지도 이동</span>' +
+            '<div class="map-zoom-btns">' +
+              '<button type="button" class="btn btn-xs" data-action="map-zoom-out" aria-label="지도 축소">－</button>' +
+              '<span class="map-zoom-label">' + zoomPct + '%</span>' +
+              '<button type="button" class="btn btn-xs" data-action="map-zoom-in" aria-label="지도 확대">＋</button>' +
+              '<button type="button" class="btn btn-xs" data-action="map-zoom-reset">리셋</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="map-viewport">' + renderMapSvg(state) + '</div>' +
+        '</div>' +
+
+        '<div class="map-sidebar">' +
+          '<div class="panel panel-gold">' +
+            '<h3 class="panel-title">' +
+              '<span>' + escapeHtml(selectedName) + '</span>' +
+              '<span class="badge badge-gold">' + (isEmptyCap ? '빈 본성' : typeInfo.label) + '</span>' +
+            '</h3>' +
+            '<div class="castle-info-grid">' +
+              '<div class="info-box">' +
+                '<div class="info-label">현재 점령 영주</div>' +
+                '<div class="info-value">' + ownerDisplay + '</div>' +
+              '</div>' +
+              '<div class="info-box">' +
+                '<div class="info-label">세금 / 패권 점수</div>' +
+                '<div class="info-value text-gold">' + (isEmptyCap ? '미입주' : ('+' + displayTax + 'G' + taxUnitLabel + ' · ' + effScoreHr + '점/시')) + '</div>' +
+              '</div>' +
+            '</div>' +
+            challengerNoteHtml +
+            shieldNoteHtml +
+            defenderHtml +
+            actionBtnHtml +
+          '</div>' +
+
+          '<div class="panel">' +
+            '<h3 class="panel-title"><span>👑 제' + state.season.number + '시즌 통합 랭킹 (' + rankings.length + '/8)</span><span class="badge">영토 주력 · 광산 보조</span></h3>' +
+            '<div class="table-scroll-wrap">' +
+              '<table class="ranking-table">' +
+                '<thead><tr><th>#</th><th>영주</th><th>통합</th><th>영토</th><th>광산</th><th>성</th></tr></thead>' +
+                '<tbody>' + rankRows + '</tbody>' +
+              '</table>' +
+            '</div>' +
+            '<div class="score-guide-note">' +
+              '📊 <b>통합 점수 안내</b>: 영토 패권(소형 10점/시 · 대형 30점/시 · 결전의 날 2배) + 광산 보조 점수(구리 5 ~ 오리하르콘 60점/층 · 160층 만점 <b>4,300점</b>)' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="panel">' +
+            '<h3 class="panel-title"><span>📣 실시간 대륙 속보</span><span class="badge">최근 30건</span></h3>' +
+            '<div class="chronicle-list">' + chronHtml + '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  // ========================
+  // 3. 탭 2: 훈련소
+  // ========================
+
+  function renderBarracksTab(state) {
+    const container = document.getElementById('view-barracks');
+    const player = PTE.Engine.getMyLord(state);
+    if (!player) {
+      container.innerHTML = renderSpectatorTabPlaceholder('훈련소');
+      return;
+    }
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const maxTroops = PTE.Engine.getLordMaxTroops(player);
+    const curTroops = PTE.Engine.getTotalTroops(player.troops);
+    const dailyGrant = PTE.Engine.getLordDailyChargeGrant(player);
+    const maxStoredCharges = PTE.Engine.getLordMaxStoredCharges(player);
+    const next08Sec = PTE.Engine.getSecondsUntilNextDaily08Kst(state);
+    const counterBonusPct = Math.round(PTE.Engine.getLordCounterBonus(player) * 100);
+    const isMaxLv = player.barracksLevel >= PTE.Config.BARRACKS_CONFIG.maxLevel;
+    const upgCost = PTE.Config.BARRACKS_CONFIG.upgradeCost(player.barracksLevel);
+
+    const ratio = uiState.draftRatio || player.formationRatio;
+    const previewDist = PTE.Engine.distributeTroops(maxTroops, ratio);
+    const allStats = PTE.Engine.computeAllUnitStats(player);
+
+    let slidersHtml = '';
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const cfg = PTE.Config.UNIT_TYPES[u];
+      const pct = ratio[u];
+      slidersHtml +=
+        '<div class="unit-slider-card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+            '<b>' + cfg.icon + ' ' + cfg.name + '</b>' +
+            '<div style="display:flex;align-items:center;gap:4px;">' +
+              '<input type="number" inputmode="numeric" pattern="[0-9]*" class="defense-num-input" style="width:66px;" min="0" max="100" value="' + pct + '" data-ratio-slider="' + u + '" />' +
+              '<span class="badge badge-gold">%</span>' +
+            '</div>' +
+          '</div>' +
+          '<input type="range" min="0" max="100" step="1" value="' + pct + '" data-ratio-slider="' + u + '" />' +
+          '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-sub);">' +
+            '<span>최대 편성: <b class="text-gold">' + previewDist[u] + '명</b></span>' +
+            '<span>현재 생존: <b>' + player.troops[u] + '명</b></span>' +
+          '</div>' +
+        '</div>';
+    });
+
+    let unitCardsHtml = '';
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const cfg = PTE.Config.UNIT_TYPES[u];
+      const st = allStats[u];
+      const counterName = PTE.Config.UNIT_TYPES[cfg.counters].name;
+      const defHighlight = u === 'cavalry' ? 'text-gold' : 'text-emerald';
+      let specRow = '';
+      if (u === 'infantry') {
+        specRow = '<div class="stat-row"><span>방패 숙련 (반격)</span><b class="text-gold">' +
+          (st.counterAttackPct > 0 ? '블럭 시 ' + st.counterAttackPct + '% 반격 (상한 ' + st.blockCap + '%)' : '미연구 (상한 50%)') + '</b></div>';
+      } else if (u === 'cavalry') {
+        specRow = '<div class="stat-row"><span>중갑 기마술 (돌격)</span><b class="text-gold">' +
+          (st.firstChargeBonusPct > 0 ? '첫 타격 +' + st.firstChargeBonusPct + '% (감소 상한 ' + st.defReductionCap + '%)' : '미연구 (감소 상한 60%)') + '</b></div>';
+      } else {
+        specRow = '<div class="stat-row"><span>속사 숙련</span><b class="text-gold">공속 +' + ((player.research.archerRapid || 0) * 4) + '% · 더블 +' + (player.research.archerRapid || 0) + '%p</b></div>';
+      }
+
+      unitCardsHtml +=
+        '<div class="panel">' +
+          '<h3 class="panel-title">' +
+            '<span>' + cfg.icon + ' ' + cfg.name + ' <small class="text-sub">(' + cfg.role + ')</small></span>' +
+            '<span class="badge badge-gold">1인 전투력 ' + fmt(st.unitPower) + '</span>' +
+          '</h3>' +
+          '<div style="font-size:12px;color:var(--text-sub);margin-bottom:8px;">상성 유리: <b class="text-emerald">' + counterName + ' (+' + counterBonusPct + '%)</b> · 보조장비: <b>' + cfg.subSlotName + ' (' + cfg.subStatLabel + ')</b></div>' +
+          '<div class="stat-row"><span>공격력</span><b>' + fmt(st.atk) + ' <small class="text-sub">(+' + st.atkPct + '%)</small></b></div>' +
+          '<div class="stat-row"><span>체력 (방어구 4종 반영)</span><b>' + fmt(st.hp) + ' <small class="text-sub">(+' + st.hpPct + '%)</small></b></div>' +
+          '<div class="stat-row"><span>방어력</span><b>' + fmt(st.def) + '</b></div>' +
+          '<div class="stat-row" title="방어력 / (방어력 + 적 공격력 × 1.5)">' +
+            '<span>예상 피해 감소율 <small class="text-muted">(동급 ATK 기준)</small></span>' +
+            '<b class="' + defHighlight + '">-' + st.estDefReductionPct + '% <small class="text-muted">/ 최대 ' + st.defReductionCap + '%</small></b>' +
+          '</div>' +
+          '<div class="stat-row"><span>공격속도</span><b>' + st.atkSpeed + ' <small class="text-sub">(+' + st.atkSpeedPct + '%)</small></b></div>' +
+          '<div class="stat-row"><span>블럭 / 회피</span><b>' + st.blockRate + '% / ' + st.evasion + '%</b></div>' +
+          '<div class="stat-row"><span>치명타 / 더블</span><b>' + st.critRate + '% / ' + st.doubleAttack + '%</b></div>' +
+          '<div class="stat-row"><span>흡혈 / 턴회복</span><b>' + st.lifestealPct + '% / ' + st.regenPct + '%</b></div>' +
+          specRow +
+        '</div>';
+    });
+
+    container.innerHTML =
+      buildMobileArmySubtabsHtml('barracks') +
+      '<div class="barracks-top-grid">' +
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title"><span>🏛️ 훈련소 증축</span><span class="badge badge-gold">Lv.' + player.barracksLevel + ' / ' + PTE.Config.BARRACKS_CONFIG.maxLevel + '</span></h3>' +
+          '<div class="info-box">' +
+            '<div class="info-label">최대 보유 병력</div>' +
+            '<div class="info-value text-gold">' + maxTroops + '명' + (isMaxLv ? ' (최대)' : ' → ' + PTE.Config.BARRACKS_CONFIG.maxTroopsAt(player.barracksLevel + 1) + '명') + '</div>' +
+          '</div>' +
+          '<button class="btn btn-gold" data-action="upgrade-barracks" style="width:100%;margin-top:10px;" ' + (isMaxLv || player.gold < upgCost || isOffseason ? 'disabled' : '') + '>' +
+            (isMaxLv ? '최대 레벨 달성' : '훈련소 업그레이드 (' + fmt(upgCost) + ' 골드)') +
+          '</button>' +
+        '</div>' +
+
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title"><span>🎺 병력 재충원 (매일 08:00 지급)</span><span class="badge badge-emerald">' + player.dailyCharges + ' / 최대 ' + maxStoredCharges + '회</span></h3>' +
+          '<div class="info-box">' +
+            '<div class="info-label">다음 08:00(KST) 일괄 지급(+ ' + dailyGrant + '회)까지 · 미사용 2배 누적</div>' +
+            '<div class="info-value">' + curTroops + ' / ' + maxTroops + '명 <span class="text-gold" style="font-size:12.5px;">(⏰ ' + fmtTime(next08Sec) + ')</span></div>' +
+          '</div>' +
+          '<button class="btn btn-emerald" data-action="recharge-troops" style="width:100%;margin-top:10px;" ' + (curTroops >= maxTroops || player.dailyCharges <= 0 || isOffseason ? 'disabled' : '') + '>' +
+            (curTroops >= maxTroops ? '이미 최대 병력입니다' : '충전권 1회 소모 → 최대 병력 재충원') +
+          '</button>' +
+        '</div>' +
+
+        '<div class="panel">' +
+          '<h3 class="panel-title"><span>⚖️ 상성 & 방어 공식</span></h3>' +
+          '<div class="rps-diagram">' +
+            '<span>🛡️ 보병</span><span class="text-gold">▶</span>' +
+            '<span>🐎 기병</span><span class="text-gold">▶</span>' +
+            '<span>🏹 궁병</span><span class="text-gold">▶</span>' +
+            '<span>🛡️ 보병</span>' +
+          '</div>' +
+          '<p class="text-sub" style="font-size:11.5px;margin:8px 0 0;">• 상성 유리: <b class="text-gold">피해 +' + counterBonusPct + '%</b> (상성 전술 연구 반영)<br/>• 방어 피해감소: <b>방어/(방어+공격×1.5)</b> (기본 60%, 중갑 기마술 최대 63%)</p>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="panel formation-panel">' +
+        '<h3 class="panel-title">' +
+          '<span>📐 병력 비율 자유 편성</span>' +
+          '<span class="text-sub" style="font-size:12px;">비율 합계 자동 정규화 · 생존 병력 즉시 재배치</span>' +
+        '</h3>' +
+        '<div class="preset-row">' +
+          '<button class="btn btn-sm" data-preset="34,33,33">균형 (34/33/33)</button>' +
+          '<button class="btn btn-sm" data-preset="60,20,20">🛡️ 보병 집중 (60/20/20)</button>' +
+          '<button class="btn btn-sm" data-preset="20,60,20">🐎 기병 집중 (20/60/20)</button>' +
+          '<button class="btn btn-sm" data-preset="20,20,60">🏹 궁병 집중 (20/20/60)</button>' +
+          '<button class="btn btn-sm" data-preset="50,50,0">보병+기병 (50/50/0)</button>' +
+          '<button class="btn btn-sm" data-preset="50,0,50">보병+궁병 (50/0/50)</button>' +
+          '<button class="btn btn-sm" data-preset="0,50,50">기병+궁병 (0/50/50)</button>' +
+        '</div>' +
+        '<div class="slider-grid">' + slidersHtml + '</div>' +
+      '</div>' +
+
+      '<div class="unit-cards-grid">' + unitCardsHtml + '</div>';
+  }
+
+  // ========================
+  // 4. 탭 3: 무한 광산
+  // ========================
+
+  // ========================
+  // 3-2. 탭 2-B: 수비 편성 (훈련소 최대 병력 150%+ 총량 · 점령지별 배치)
+  // ========================
+
+  function getDefenseDraft(state, castleId) {
+    const rt = state.castles[castleId];
+    const saved = rt && rt.garrison && rt.garrison.target
+      ? rt.garrison.target
+      : { infantry: 0, cavalry: 0, archer: 0 };
+    if (!uiState.defenseDrafts[castleId]) {
+      uiState.defenseDrafts[castleId] = {
+        infantry: saved.infantry || 0,
+        cavalry: saved.cavalry || 0,
+        archer: saved.archer || 0
+      };
+    }
+    return uiState.defenseDrafts[castleId];
+  }
+
+  function clearDefenseDraft(castleId) {
+    if (castleId) delete uiState.defenseDrafts[castleId];
+  }
+
+  function clearAllDefenseDrafts() {
+    uiState.defenseDrafts = {};
+    uiState.focusedDefenseCastleId = null;
+  }
+
+  function pruneDefenseDrafts(state) {
+    const myUid = PTE.Engine.getMyLordId(state);
+    const ownedMap = {};
+    if (myUid) {
+      PTE.Engine.getLordOwnedCaptureableCastles(state, myUid).forEach(function (cfg) {
+        ownedMap[cfg.id] = true;
+      });
+    }
+    Object.keys(uiState.defenseDrafts).forEach(function (cId) {
+      if (!ownedMap[cId]) delete uiState.defenseDrafts[cId];
+    });
+  }
+
+  function getDefenseDraftTotals(state) {
+    pruneDefenseDrafts(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    const summary = PTE.Engine.getLordGarrisonSummary(state, myUid);
+    let draftTotalTarget = 0;
+    summary.ownedCastles.forEach(function (cfg) {
+      const d = getDefenseDraft(state, cfg.id);
+      draftTotalTarget += PTE.Engine.getTotalTroops(d);
+    });
+    return {
+      summary: summary,
+      draftTotalTarget: draftTotalTarget,
+      draftRemainingPool: Math.max(0, summary.totalLimit - draftTotalTarget)
+    };
+  }
+
+  function isCastleDraftDirty(state, castleId) {
+    const rt = state.castles[castleId];
+    if (!rt || !rt.garrison || !rt.garrison.target) return false;
+    const d = getDefenseDraft(state, castleId);
+    const s = rt.garrison.target;
+    return d.infantry !== s.infantry || d.cavalry !== s.cavalry || d.archer !== s.archer;
+  }
+
+  function updateDefenseDraftUnit(state, castleId, unitId, rawValue) {
+    const player = PTE.Engine.getMyLord(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    const cfg = PTE.Engine.getCastleConfig(castleId);
+    if (!player || !cfg || !state.castles[castleId] || state.castles[castleId].ownerId !== myUid) {
+      return { clamped: 0, wasBlocked: false };
+    }
+    const totals = getDefenseDraftTotals(state);
+    const d = getDefenseDraft(state, castleId);
+    const castleCap = PTE.Engine.getCastleGarrisonCap(player, cfg);
+
+    let otherUnitsInCastle = 0;
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      if (u !== unitId) otherUnitsInCastle += (d[u] || 0);
+    });
+    const thisCastleSum = otherUnitsInCastle + (d[unitId] || 0);
+    const otherCastlesSum = Math.max(0, totals.draftTotalTarget - thisCastleSum);
+
+    const maxByCastleCap = Math.max(0, castleCap - otherUnitsInCastle);
+    const maxByGlobalPool = Math.max(0, totals.summary.totalLimit - otherCastlesSum - otherUnitsInCastle);
+    const maxAllowed = Math.min(maxByCastleCap, maxByGlobalPool);
+
+    const parsed = Math.max(0, Math.round(Number(rawValue) || 0));
+    const clamped = Math.min(parsed, maxAllowed);
+    d[unitId] = clamped;
+
+    return { clamped: clamped, maxAllowed: maxAllowed, wasBlocked: parsed > clamped };
+  }
+
+  function applyDefensePreset(state, castleId, mode) {
+    const player = PTE.Engine.getMyLord(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    const cfg = PTE.Engine.getCastleConfig(castleId);
+    if (!player || !cfg || !state.castles[castleId] || state.castles[castleId].ownerId !== myUid) return;
+
+    const totals = getDefenseDraftTotals(state);
+    const d = getDefenseDraft(state, castleId);
+    const curSum = PTE.Engine.getTotalTroops(d);
+    const castleCap = PTE.Engine.getCastleGarrisonCap(player, cfg);
+    const otherCastlesSum = Math.max(0, totals.draftTotalTarget - curSum);
+    const maxAllowedHere = Math.min(castleCap, Math.max(0, totals.summary.totalLimit - otherCastlesSum));
+
+    if (mode === 'reset') {
+      d.infantry = 0;
+      d.cavalry = 0;
+      d.archer = 0;
+      return;
+    }
+
+    if (mode === 'even') {
+      const targetTotal = curSum > 0 ? Math.min(curSum, maxAllowedHere) : maxAllowedHere;
+      const base = Math.floor(targetTotal / 3);
+      const rem = targetTotal - base * 3;
+      d.infantry = base + (rem >= 1 ? 1 : 0);
+      d.cavalry = base + (rem >= 2 ? 1 : 0);
+      d.archer = base;
+      return;
+    }
+
+    if (mode === 'fill') {
+      if (maxAllowedHere <= 0) {
+        d.infantry = 0;
+        d.cavalry = 0;
+        d.archer = 0;
+        return;
+      }
+      if (curSum > 0) {
+        const inf = Math.round((d.infantry / curSum) * maxAllowedHere);
+        const cav = Math.round((d.cavalry / curSum) * maxAllowedHere);
+        const arc = Math.max(0, maxAllowedHere - inf - cav);
+        d.infantry = inf;
+        d.cavalry = cav;
+        d.archer = arc;
+      } else {
+        const base = Math.floor(maxAllowedHere / 3);
+        const rem = maxAllowedHere - base * 3;
+        d.infantry = base + (rem >= 1 ? 1 : 0);
+        d.cavalry = base + (rem >= 2 ? 1 : 0);
+        d.archer = base;
+      }
+    }
+  }
+
+  function patchDefenseLiveMetrics(state) {
+    const container = document.getElementById('view-defense');
+    const player = PTE.Engine.getMyLord(state);
+    if (!container || !player) return;
+    const totals = getDefenseDraftTotals(state);
+    const summary = totals.summary;
+
+    const elLimit = container.querySelector('[data-def-summary="limit"]');
+    const elTarget = container.querySelector('[data-def-summary="target"]');
+    const elRemain = container.querySelector('[data-def-summary="remain"]');
+    const elCurrent = container.querySelector('[data-def-summary="current"]');
+    if (elLimit) elLimit.textContent = fmt(summary.totalLimit) + '명';
+    if (elTarget) elTarget.textContent = fmt(totals.draftTotalTarget) + '명';
+    if (elRemain) {
+      elRemain.textContent = fmt(totals.draftRemainingPool) + '명';
+      elRemain.className = 'defense-summary-val ' + (totals.draftRemainingPool > 0 ? 'text-emerald' : 'text-gold');
+    }
+    if (elCurrent) elCurrent.textContent = '현재 주둔 총원: ' + fmt(summary.totalCurrent) + '명';
+
+    summary.ownedCastles.forEach(function (cfg) {
+      const card = container.querySelector('[data-defense-card="' + cfg.id + '"]');
+      if (!card) return;
+      const rt = state.castles[cfg.id];
+      const g = rt.garrison;
+      const d = getDefenseDraft(state, cfg.id);
+      const draftSum = PTE.Engine.getTotalTroops(d);
+      const curSum = PTE.Engine.getTotalTroops(g.current);
+      const savedSum = PTE.Engine.getTotalTroops(g.target);
+      const cap = PTE.Engine.getCastleGarrisonCap(player, cfg);
+      const dirty = isCastleDraftDirty(state, cfg.id);
+      card.classList.toggle('dirty', dirty);
+
+      const shieldRem = PTE.Engine.getCastleShieldRemainingSec(state, cfg.id);
+      const shieldEl = card.querySelector('[data-def-shield]');
+      if (shieldEl) {
+        shieldEl.textContent = shieldRem > 0 ? '🛡️ 보호막 ' + fmtTime(shieldRem) : '보호막 없음';
+      }
+
+      const statusEl = card.querySelector('[data-def-status]');
+      if (statusEl) {
+        statusEl.innerHTML = '현재 주둔 <b class="text-emerald">' + fmt(curSum) + '명</b> / 목표 <b class="text-gold">' + fmt(draftSum) + '명</b>' +
+          (dirty ? ' <span class="badge badge-protected">미저장 (저장됨 ' + fmt(savedSum) + ')</span>' : '');
+      }
+
+      const fillEl = card.querySelector('[data-def-progress]');
+      if (fillEl) {
+        const pct = savedSum > 0 ? Math.min(100, (curSum / savedSum) * 100) : 0;
+        fillEl.style.width = pct + '%';
+      }
+
+      const otherCastlesSum = Math.max(0, totals.draftTotalTarget - draftSum);
+      PTE.Config.UNIT_ORDER.forEach(function (u) {
+        let otherUnits = 0;
+        PTE.Config.UNIT_ORDER.forEach(function (ou) {
+          if (ou !== u) otherUnits += (d[ou] || 0);
+        });
+        const maxU = Math.min(
+          Math.max(0, cap - otherUnits),
+          Math.max(0, summary.totalLimit - otherCastlesSum - otherUnits)
+        );
+        const curU = card.querySelector('[data-def-cur="' + u + '"]');
+        if (curU) curU.textContent = '현재 ' + fmt(g.current[u]) + '명';
+        const maxULabel = card.querySelector('[data-def-max="' + u + '"]');
+        if (maxULabel) maxULabel.textContent = '최대 ' + fmt(maxU) + '명';
+
+        const slider = card.querySelector('input[data-defense-slider="' + u + '"]');
+        const numInp = card.querySelector('input[data-defense-number="' + u + '"]');
+        if (slider) {
+          slider.max = String(cap);
+          if (document.activeElement !== slider) slider.value = String(d[u]);
+          slider.setAttribute('data-max-allowed', String(maxU));
+        }
+        if (numInp) {
+          numInp.max = String(maxU);
+          if (document.activeElement !== numInp) numInp.value = String(d[u]);
+        }
+      });
+    });
+  }
+
+  function renderDefenseTab(state, forceRebuild) {
+    const container = document.getElementById('view-defense');
+    if (!container) return;
+
+    // 입력 중(슬라이더 드래그·숫자 입력)이면 DOM 전체 재작성 대신 실시간 수치만 패치
+    if (!forceRebuild && document.activeElement && container.contains(document.activeElement)) {
+      const tag = document.activeElement.tagName;
+      if (tag === 'INPUT') {
+        patchDefenseLiveMetrics(state);
+        return;
+      }
+    }
+
+    const player = PTE.Engine.getMyLord(state);
+    if (!player) {
+      container.innerHTML = renderSpectatorTabPlaceholder('수비 편성');
+      return;
+    }
+    const totals = getDefenseDraftTotals(state);
+    const summary = totals.summary;
+    const maxTroops = PTE.Engine.getLordMaxTroops(player);
+    const capResLv = (player.research && player.research.garrisonCapacity) || 0;
+    const recResLv = (player.research && player.research.garrisonRecovery) || 0;
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+
+    const summaryHtml =
+      '<div class="defense-summary-bar">' +
+        '<div class="defense-summary-card highlight">' +
+          '<div class="info-label">🛡️ 전체 수비 병력 한도 (공격 병력과 별도)</div>' +
+          '<div class="defense-summary-val text-gold" data-def-summary="limit">' + fmt(summary.totalLimit) + '명</div>' +
+          '<div class="text-sub" style="font-size:11.5px;margin-top:3px;">훈련소 최대 ' + fmt(maxTroops) + '명 × <b>' + summary.totalRatioPct + '%</b> (기본 150%' + (capResLv > 0 ? ' + 연구 +' + (capResLv * 10) + '%p' : '') + ')</div>' +
+        '</div>' +
+        '<div class="defense-summary-card">' +
+          '<div class="info-label">📌 총 목표 배치 병력</div>' +
+          '<div class="defense-summary-val" data-def-summary="target">' + fmt(totals.draftTotalTarget) + '명</div>' +
+          '<div class="text-sub" style="font-size:11.5px;margin-top:3px;" data-def-summary="current">현재 주둔 총원: ' + fmt(summary.totalCurrent) + '명</div>' +
+        '</div>' +
+        '<div class="defense-summary-card">' +
+          '<div class="info-label">✨ 남은 배치 가능 병력</div>' +
+          '<div class="defense-summary-val ' + (totals.draftRemainingPool > 0 ? 'text-emerald' : 'text-gold') + '" data-def-summary="remain">' + fmt(totals.draftRemainingPool) + '명</div>' +
+          '<div class="text-sub" style="font-size:11.5px;margin-top:3px;">소형 성 상한 80%(' + fmt(Math.floor(maxTroops * 0.8)) + '명) · 대형 성 100%(' + fmt(maxTroops) + '명)</div>' +
+        '</div>' +
+      '</div>';
+
+    if (summary.ownedCastles.length === 0) {
+      container.innerHTML =
+        buildMobileArmySubtabsHtml('defense') +
+        summaryHtml +
+        '<div class="panel panel-gold defense-empty-panel">' +
+          '<div style="font-size:38px;margin-bottom:8px;">🏰</div>' +
+          '<h3 style="margin:0 0 8px;color:var(--gold);font-family:var(--font-display);">아직 수비 편성할 점령지가 없습니다</h3>' +
+          '<p class="text-sub" style="margin:0 0 16px;font-size:13px;">본성은 절대 점령되지 않으므로 별도 수비 편성이 필요 없습니다.<br/>대륙 지도에서 중립 소형 성 또는 중앙 대형 성을 점령한 뒤 수비 병력을 배치하세요!</p>' +
+          '<button type="button" class="btn btn-gold" data-nav-jump="map">🗺️ 대륙 지도로 이동해 영토 점령하기</button>' +
+        '</div>';
+      return;
+    }
+
+    let cardsHtml = '';
+    summary.ownedCastles.forEach(function (cfg) {
+      const rt = state.castles[cfg.id];
+      const g = rt.garrison;
+      const d = getDefenseDraft(state, cfg.id);
+      const castleName = PTE.Engine.getCastleName(state, cfg.id);
+      const typeInfo = PTE.Config.CASTLE_TYPES[cfg.type];
+      const cap = PTE.Engine.getCastleGarrisonCap(player, cfg);
+      const capPct = Math.round((PTE.Config.GARRISON_CONFIG.castleCapRatio[cfg.type] || 0.8) * 100);
+      const rateHr = PTE.Engine.getCastleRecoveryRatePerHour(player, cfg);
+      const shieldRem = PTE.Engine.getCastleShieldRemainingSec(state, cfg.id);
+      const curSum = PTE.Engine.getTotalTroops(g.current);
+      const savedSum = PTE.Engine.getTotalTroops(g.target);
+      const draftSum = PTE.Engine.getTotalTroops(d);
+      const dirty = isCastleDraftDirty(state, cfg.id);
+      const isFocused = uiState.focusedDefenseCastleId === cfg.id;
+      const pct = savedSum > 0 ? Math.min(100, (curSum / savedSum) * 100) : 0;
+      const otherCastlesSum = Math.max(0, totals.draftTotalTarget - draftSum);
+
+      let unitRowsHtml = '';
+      PTE.Config.UNIT_ORDER.forEach(function (u) {
+        const uCfg = PTE.Config.UNIT_TYPES[u];
+        let otherUnits = 0;
+        PTE.Config.UNIT_ORDER.forEach(function (ou) {
+          if (ou !== u) otherUnits += (d[ou] || 0);
+        });
+        const maxU = Math.min(
+          Math.max(0, cap - otherUnits),
+          Math.max(0, summary.totalLimit - otherCastlesSum - otherUnits)
+        );
+        unitRowsHtml +=
+          '<div class="defense-unit-row">' +
+            '<div class="defense-unit-head">' +
+              '<span><b>' + uCfg.icon + ' ' + uCfg.name + '</b></span>' +
+              '<span class="text-sub"><span data-def-cur="' + u + '">현재 ' + fmt(g.current[u]) + '명</span> · <small data-def-max="' + u + '">최대 ' + fmt(maxU) + '명</small></span>' +
+            '</div>' +
+            '<div class="defense-unit-controls">' +
+              '<input type="range" min="0" max="' + cap + '" value="' + d[u] + '" data-castle-id="' + cfg.id + '" data-defense-slider="' + u + '" data-max-allowed="' + maxU + '" ' + (isOffseason ? 'disabled' : '') + ' />' +
+              '<input type="number" inputmode="numeric" pattern="[0-9]*" class="defense-num-input" min="0" max="' + maxU + '" value="' + d[u] + '" data-castle-id="' + cfg.id + '" data-defense-number="' + u + '" ' + (isOffseason ? 'disabled' : '') + ' />' +
+            '</div>' +
+          '</div>';
+      });
+
+      cardsHtml +=
+        '<div class="panel panel-gold defense-castle-card ' + (isFocused ? 'focused ' : '') + (dirty ? 'dirty' : '') + '" data-defense-card="' + cfg.id + '" id="defense-card-' + cfg.id + '">' +
+          '<h3 class="panel-title">' +
+            '<span>' + (cfg.type === 'grand' ? '👑 ' : '🏯 ') + escapeHtml(castleName) + '</span>' +
+            '<span class="badge ' + (cfg.type === 'grand' ? 'badge-gold' : '') + '">' + typeInfo.label + ' · 상한 ' + capPct + '% (' + fmt(cap) + '명)</span>' +
+          '</h3>' +
+          '<div class="defense-meta-row">' +
+            '<span class="badge ' + (shieldRem > 0 ? 'badge-protected' : '') + '" data-def-shield>' + (shieldRem > 0 ? '🛡️ 보호막 ' + fmtTime(shieldRem) : '보호막 없음') + '</span>' +
+            '<span class="badge badge-emerald">📯 충원 +' + rateHr + '명/시간' + (recResLv > 0 ? ' (연구 Lv.' + recResLv + ')' : '') + '</span>' +
+          '</div>' +
+          '<div class="defense-status-box">' +
+            '<div class="defense-status-top">' +
+              '<span data-def-status>현재 주둔 <b class="text-emerald">' + fmt(curSum) + '명</b> / 목표 <b class="text-gold">' + fmt(draftSum) + '명</b>' +
+                (dirty ? ' <span class="badge badge-protected">미저장 (저장됨 ' + fmt(savedSum) + ')</span>' : '') +
+              '</span>' +
+              '<span class="text-sub">성 상한 ' + fmt(cap) + '명</span>' +
+            '</div>' +
+            '<div class="progress-track"><div class="progress-fill" data-def-progress style="width:' + pct + '%"></div></div>' +
+          '</div>' +
+          '<div class="defense-unit-rows">' + unitRowsHtml + '</div>' +
+          '<div class="defense-btn-row">' +
+            '<button type="button" class="btn btn-sm" data-action="defense-preset" data-preset-mode="even" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>⚖️ 균등 분배 (1:1:1)</button>' +
+            '<button type="button" class="btn btn-sm" data-action="defense-preset" data-preset-mode="fill" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>⬆️ 남은 한도 최대 채우기</button>' +
+            '<button type="button" class="btn btn-sm" data-action="defense-preset" data-preset-mode="reset" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>🧹 배치 초기화</button>' +
+            '<button type="button" class="btn btn-gold btn-sm" data-action="save-defense" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>💾 편성 저장</button>' +
+          '</div>' +
+        '</div>';
+    });
+
+    container.innerHTML =
+      buildMobileArmySubtabsHtml('defense') +
+      summaryHtml +
+      '<div class="info-box" style="margin-bottom:14px;font-size:12px;color:var(--text-sub);">' +
+        '💡 <b>수비 충원 규칙</b>: <b>[편성 저장]</b> 시 목표 병력을 줄이면 현재 주둔 병력이 즉시 줄어들며, 목표를 늘리거나 병종을 교체한 신규 분량은 즉시 채워지지 않고 <b>시간당 충원 속도</b>에 맞춰 서서히 충원됩니다. 공격/광산용 병력과는 별도 관리됩니다.' +
+      '</div>' +
+      '<div class="defense-cards-grid">' + cardsHtml + '</div>';
+  }
+
+  function renderMineTab(state) {
+    const container = document.getElementById('view-mine');
+    const player = PTE.Engine.getMyLord(state);
+    if (!player) {
+      container.innerHTML = renderSpectatorTabPlaceholder('무한 광산');
+      return;
+    }
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const rates = PTE.Engine.getMiningRatesPerMin(player);
+    const maxGlobal = PTE.Config.MINE_STAGES.length;
+    const nextGlobal = PTE.Engine.getNextMineGlobalStage(player);
+    const curTroops = PTE.Engine.getTotalTroops(player.troops);
+    const maxTroops = PTE.Engine.getLordMaxTroops(player);
+    const playerPower = PTE.Engine.computeArmyPower(player, false);
+    const animOn = !!(state.settings && state.settings.showBattleAnim);
+    const mineScore = PTE.Engine.getLordMineScore(player);
+    const supplyPct = (player.research.marchSupply || 0) * 3;
+
+    let nextCardHtml = '';
+    if (nextGlobal <= maxGlobal) {
+      const nextCfg = PTE.Config.MINE_STAGES[nextGlobal - 1];
+      const enemyTroops = PTE.Engine.distributeTroops(nextCfg.troops, nextCfg.ratio);
+      const ptsPerStage = PTE.Config.SEASON_CONFIG.mineScorePerStage[nextCfg.mineral];
+      nextCardHtml =
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title"><span>🎯 다음 돌파 목표 (' + nextGlobal + ' / ' + maxGlobal + '층)</span><span class="badge ' + mineralBadgeClass(nextCfg.mineral) + '">' + nextCfg.name + '</span></h3>' +
+          '<div class="info-box">' +
+            '<div class="info-label">적 수비대 편성 · ' + nextCfg.formationLabel + ' (총 ' + nextCfg.troops + '명)</div>' +
+            '<div class="troop-mini-row">' +
+              '<div class="troop-chip">🗿 보병 <b>' + enemyTroops.infantry + '</b></div>' +
+              '<div class="troop-chip">🐺 기병 <b>' + enemyTroops.cavalry + '</b></div>' +
+              '<div class="troop-chip">🏹 궁병 <b>' + enemyTroops.archer + '</b></div>' +
+            '</div>' +
+            '<div class="text-sub" style="font-size:12px;">최초 토벌 보상: <b class="text-gold">+' + fmt(nextCfg.firstClearGold) + ' 골드</b> · 시즌 광산 점수 <b class="text-emerald">+' + ptsPerStage + '점</b></div>' +
+          '</div>' +
+        '</div>';
+    } else {
+      nextCardHtml =
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title"><span>🏆 8티어 160층 완전 정복!</span></h3>' +
+          '<p class="text-emerald">구리~오리하르콘 160단계를 모두 정복해 최대 광산 점수와 채굴 효율을 달성했습니다.</p>' +
+        '</div>';
+    }
+
+    let actionArea = '';
+    if (isOffseason) {
+      actionArea = '<button class="btn" disabled style="width:100%;margin-top:12px;">🌙 오프시즌 중 — 월요일 08:00 새 시즌 개막 후 도전 가능</button>';
+    } else if (nextGlobal > maxGlobal) {
+      actionArea = '<button class="btn btn-gold" disabled style="width:100%;margin-top:12px;">모든 광산 섹터(160층) 토벌 완료</button>';
+    } else if (curTroops <= 0) {
+      actionArea =
+        '<div style="display:flex;gap:8px;margin-top:12px;">' +
+          '<button class="btn btn-emerald" data-action="recharge-troops" style="flex:1;" ' + (player.dailyCharges <= 0 ? 'disabled' : '') + '>🎺 병력 즉시 충전 (' + player.dailyCharges + '회 남음)</button>' +
+          '<button class="btn" data-nav-jump="barracks">훈련소 이동</button>' +
+        '</div>';
+    } else {
+      actionArea =
+        '<div class="launch-anim-row">' +
+          '<span class="text-sub" style="font-size:12px;">연속 돌파 전투 연출' + (supplyPct > 0 ? ' · <b class="text-emerald">🩹 행군 보급 +' + supplyPct + '%</b>' : '') + '</span>' +
+          buildAnimSwitchHtml(animOn, '전투 애니메이션 ' + (animOn ? 'ON' : 'OFF')) +
+        '</div>' +
+        '<button class="btn btn-gold" data-action="challenge-mine" style="width:100%;margin-top:8px;padding:12px;font-size:15px;">⛏️ 무한 광산 연속 도전 (현재 병력 ' + curTroops + '/' + maxTroops + '명 · 전투력 ' + fmt(playerPower) + ')</button>';
+    }
+
+    let ratesBoxesHtml = '';
+    PTE.Config.MINERAL_ORDER.forEach(function (mId) {
+      const mc = PTE.Config.MINERALS[mId];
+      ratesBoxesHtml +=
+        '<div class="mine-rate-box">' +
+          '<div class="info-label">' + mc.icon + ' ' + mc.name + '</div>' +
+          '<div class="info-value" style="font-size:13px;color:' + mc.color + '">+' + (rates[mId] || 0) + '/분</div>' +
+        '</div>';
+    });
+
+    let sectorsHtml = '';
+    PTE.Config.MINERAL_ORDER.forEach(function (mId, mIdx) {
+      const mCfg = PTE.Config.MINERALS[mId];
+      const cleared = player.mineCleared[mId] || 0;
+      const unlocked = mIdx === 0 || (player.mineCleared[PTE.Config.MINERAL_ORDER[mIdx - 1]] || 0) >= 20;
+      const ptsPerStage = PTE.Config.SEASON_CONFIG.mineScorePerStage[mId];
+
+      let cells = '';
+      for (let s = 1; s <= 20; s++) {
+        const gNum = mIdx * 20 + s;
+        const isCleared = s <= cleared;
+        const isCurrent = gNum === nextGlobal;
+        const isBoss = s % 5 === 0;
+        cells +=
+          '<div class="stage-cell ' +
+            (isCleared ? 'cleared' : '') +
+            (isCurrent ? ' current' : '') +
+            (isBoss ? ' boss' : '') +
+          '" title="' + mCfg.name + ' ' + s + '단계 (' + gNum + '층)">' +
+            (isBoss ? '👑' : '') + s + (isCleared ? '✓' : '') +
+          '</div>';
+      }
+
+      sectorsHtml +=
+        '<div class="panel">' +
+          '<h3 class="panel-title">' +
+            '<span style="color:' + mCfg.color + '">' + mCfg.icon + ' ' + mCfg.name + ' <small class="text-sub">(' + ptsPerStage + '점/층)</small></span>' +
+            '<span class="badge ' + mineralBadgeClass(mId) + '">' + (unlocked ? cleared + '/20' : '잠김') + '</span>' +
+          '</h3>' +
+          '<div class="progress-track"><div class="progress-fill" style="width:' + (cleared * 5) + '%"></div></div>' +
+          '<div class="text-sub" style="font-size:11.5px;margin-top:5px;">채굴 <b style="color:' + mCfg.color + '">+' + (rates[mId] || 0) + '/분</b> · 점수 <b class="text-gold">' + fmt(cleared * ptsPerStage) + '</b></div>' +
+          '<div class="stage-cells">' + cells + '</div>' +
+        '</div>';
+    });
+
+    container.innerHTML =
+      '<div class="mine-hero">' +
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title"><span>⛏️ 무한 광산 원정 본부 (8티어 160층)</span><span class="badge badge-gold">광산 점수: ' + fmt(mineScore) + '점</span></h3>' +
+          '<p class="text-sub" style="margin:0;font-size:12.5px;">구리→청동→철→은→금→다이아몬드→미스릴→오리하르콘 총 160층 연속 도전! 각 광석 20층 돌파 시 다음 광석 광산과 대장간 승급 조건이 해금됩니다.</p>' +
+          '<div class="mine-rates-grid">' + ratesBoxesHtml + '</div>' +
+          actionArea +
+        '</div>' +
+        nextCardHtml +
+      '</div>' +
+      '<div class="sector-grid">' + sectorsHtml + '</div>';
+  }
+
+  // ========================
+  // 5. 탭 4: 대장간 (병종 일괄 장비 + Lv.101 명품 표시)
+  // ========================
+
+  function renderForgeTab(state) {
+    const container = document.getElementById('view-forge');
+    const player = PTE.Engine.getMyLord(state);
+    if (!player) {
+      container.innerHTML = renderSpectatorTabPlaceholder('대장간');
+      return;
+    }
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const mId = uiState.forgeMineral;
+    const mCfg = PTE.Config.MINERALS[mId];
+    const stageNum = player.forgeStages[mId] || 0;
+    const unitId = uiState.forgeUnit;
+    const unitCfg = PTE.Config.UNIT_TYPES[unitId];
+    const slotId = uiState.forgeSlot;
+    const slotCfg = PTE.Config.EQUIP_SLOTS.find(function (s) { return s.id === slotId; });
+    const craftLvBonus = PTE.Engine.getCraftLevelBonus(player);
+    const masteryLv = (player.research && player.research.forgeMastery) || 0;
+    const salvagePct = Math.round(PTE.Engine.getSalvageRefundRate(player) * 100);
+
+    let mineralTabsHtml = '';
+    PTE.Config.MINERAL_ORDER.forEach(function (id) {
+      const mc = PTE.Config.MINERALS[id];
+      const st = player.forgeStages[id] || 0;
+      mineralTabsHtml +=
+        '<button type="button" class="mineral-tab-btn ' + (id === mId ? 'active' : '') + (st === 0 ? ' locked' : '') + '" data-forge-mineral="' + id + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">' +
+            '<b style="color:' + mc.color + ';font-size:12.5px;">' + mc.icon + ' ' + mc.name + '</b>' +
+            '<span class="badge ' + mineralBadgeClass(id) + '">' + (st > 0 ? st + '단' : '잠김') + '</span>' +
+          '</div>' +
+          '<div style="font-size:11px;color:var(--text-sub);margin-top:3px;">광석: ' + fmt(player.ores[id] || 0) + '</div>' +
+        '</button>';
+    });
+
+    let forgeCtrlHtml = '';
+    if (stageNum === 0) {
+      const prevIdx = PTE.Config.MINERAL_ORDER.indexOf(mId) - 1;
+      const prevCfg = prevIdx >= 0 ? PTE.Config.MINERALS[PTE.Config.MINERAL_ORDER[prevIdx]] : null;
+      const prevMineCleared = prevCfg ? (player.mineCleared[prevCfg.id] || 0) : 0;
+      forgeCtrlHtml =
+        '<div class="info-box" style="margin-bottom:14px;">' +
+          '<div class="text-sub">' +
+            (prevCfg ? '<b>' + prevCfg.name + ' 대장간 5단계</b> + <b>' + prevCfg.name + ' 광산 20층 돌파</b> (현재 ' + prevMineCleared + '/20) 후 승급하면 ' + mCfg.name + ' 대장간 1단계가 해금됩니다.' : '') +
+          '</div>' +
+        '</div>';
+    } else {
+      const stCfg = PTE.Config.FORGE_STAGES[stageNum];
+      const effMin = Math.min(stCfg.maxLv, stCfg.minLv + masteryLv * 2) + craftLvBonus;
+      const effMax = stCfg.maxLv + craftLvBonus;
+      let upgBtn = '';
+      if (stageNum < 5) {
+        const upgCost = mCfg.forgeUpgradeCosts[stageNum];
+        upgBtn =
+          '<button class="btn btn-gold btn-sm" data-action="upgrade-forge" data-mineral="' + mId + '" ' + (player.gold < upgCost || isOffseason ? 'disabled' : '') + '>' +
+            (stageNum + 1) + '단계 업그레이드 (' + fmt(upgCost) + 'G)' +
+          '</button>';
+      } else if (mCfg.nextMineral && (player.forgeStages[mCfg.nextMineral] || 0) === 0) {
+        const nextName = PTE.Config.MINERALS[mCfg.nextMineral].name;
+        const pCost = mCfg.promoteToNextCost;
+        const mineClearedCur = player.mineCleared[mId] || 0;
+        const canPromote = mineClearedCur >= 20 && player.gold >= pCost && !isOffseason;
+        upgBtn =
+          '<button class="btn btn-emerald btn-sm" data-action="promote-forge" data-mineral="' + mId + '" ' + (!canPromote ? 'disabled' : '') + '>' +
+            '✨ ' + nextName + ' 1단계 승급 (' + fmt(pCost) + 'G · ' + mCfg.name + '광산 ' + mineClearedCur + '/20)' +
+          '</button>';
+      } else {
+        upgBtn = '<span class="badge badge-emerald">최고 단계 달성</span>';
+      }
+
+      forgeCtrlHtml =
+        '<div class="info-box" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">' +
+          '<div>' +
+            '<div><b style="color:' + mCfg.color + '">' + mCfg.icon + ' ' + mCfg.name + ' 대장간 ' + stageNum + '단계</b> ' +
+              '<span class="badge ' + (effMax > 100 ? 'badge-masterwork' : '') + '">Lv ' + effMin + '~' + effMax + (effMax > 100 ? ' ✨명품 가능' : '') + '</span>' +
+              (craftLvBonus > 0 ? ' <span class="badge badge-gold">🔨 단골 +' + craftLvBonus + 'Lv</span>' : '') +
+              (masteryLv > 0 ? ' <span class="badge badge-emerald">✨ 장인술 Lv.' + masteryLv + '</span>' : '') +
+            '</div>' +
+            '<div class="text-sub" style="font-size:12px;margin-top:2px;">' + stCfg.desc + '</div>' +
+          '</div>' +
+          upgBtn +
+        '</div>';
+    }
+
+    let unitTabsHtml = '';
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const uc = PTE.Config.UNIT_TYPES[u];
+      unitTabsHtml +=
+        '<button type="button" class="unit-subtab ' + (u === unitId ? 'active' : '') + '" data-forge-unit="' + u + '">' +
+          uc.icon + ' ' + uc.name + ' 일괄장비' +
+        '</button>';
+    });
+
+    let slotsHtml = '';
+    PTE.Config.EQUIP_SLOTS.forEach(function (sl) {
+      const equipped = player.equipment[unitId][sl.id];
+      const slotLabel = sl.id === 'sub' ? unitCfg.subSlotName : sl.name;
+      const catTag =
+        sl.category === 'attack' ? '공격력' :
+        sl.category === 'defense' ? '체력' :
+        unitCfg.subStatLabel.replace(' 증가', '');
+
+      const tooltipText =
+        sl.category === 'attack' ? slotLabel + ': 병종 공격력 증가' :
+        sl.category === 'defense' ? slotLabel + ': 병종 체력(HP) 증가' :
+        unitId === 'cavalry' ? '마갑: 기병 방어력 증가 (방어/(방어+적공격×1.5)로 최대 60% 피해 감소)' :
+        unitId === 'infantry' ? '방패: 보병 블럭 확률(최대 50%) 및 보조 체력 증가' :
+        '화살통: 궁병 공격속도 및 보조 공격력 증가';
+
+      let bodyHtml = '<div class="text-muted" style="font-size:12px;margin-top:8px;">미장착</div>';
+      if (equipped) {
+        let subLines = '';
+        equipped.subOptions.forEach(function (o) {
+          subLines += '<div class="slot-sub-line">• ' + formatSubOption(o) + '</div>';
+        });
+        const mwBadge = equipped.level > 100 ? ' <span class="badge badge-masterwork">✨명품</span>' : '';
+        bodyHtml =
+          '<div class="slot-item-name" style="color:' + mineralColor(equipped.mineral) + '">' + equipped.name + ' Lv.' + equipped.level + mwBadge + '</div>' +
+          '<div class="slot-stat-line">' + formatMainStats(equipped.mainStats) + '</div>' +
+          subLines;
+      }
+
+      slotsHtml +=
+        '<div class="equip-slot-card ' + (sl.id === slotId ? 'selected' : '') + '" data-forge-slot="' + sl.id + '">' +
+          '<div class="slot-head">' +
+            '<span>' + sl.icon + ' ' + slotLabel + '</span>' +
+            '<div style="display:flex;align-items:center;gap:4px;">' +
+              '<span class="badge">' + catTag + '</span>' +
+              '<button type="button" class="btn-info-chip" data-action="open-equip-info" data-unit-id="' + unitId + '" data-slot-id="' + sl.id + '" aria-label="장비 상세 정보">ℹ️</button>' +
+            '</div>' +
+          '</div>' +
+          '<div>' + bodyHtml + '</div>' +
+        '</div>';
+    });
+
+    const oreCost = PTE.Engine.getCraftOreCost(player, mId);
+    const haveOre = Math.floor(player.ores[mId] || 0);
+    const affordableCrafts = oreCost > 0 ? Math.floor(haveOre / oreCost) : 0;
+    const batchCount = Math.min(10, affordableCrafts);
+    const tenOreCost = oreCost * 10;
+    const targetSlotLabel = slotId === 'sub' ? unitCfg.subSlotName : slotCfg.name;
+    const canCraftOne = !isOffseason && stageNum >= 1 && affordableCrafts >= 1;
+    const canCraftBatch = !isOffseason && stageNum >= 1 && batchCount >= 1;
+
+    const batchBtnLabel =
+      batchCount >= 10
+        ? '🔥 10회 연속 제작 (광석 ' + fmt(tenOreCost) + '개)'
+        : batchCount >= 1
+          ? '🔥 ' + batchCount + '회 연속 제작 (총 ' + fmt(batchCount * oreCost) + '개 · 10회분 ' + fmt(tenOreCost) + '개 중 가능분)'
+          : '🔥 10회 연속 제작 (광석 ' + fmt(tenOreCost) + '개 필요 · 부족)';
+
+    const autoCfg = PTE.Engine.getAutoSalvageSettings(state);
+    const inv = Array.isArray(player.inventory) ? player.inventory : [];
+
+    // 8종 부가옵션 보호 필터 체크박스
+    let subFilterHtml = '';
+    PTE.Config.SUB_OPTION_KEYS.forEach(function (subKey) {
+      const def = PTE.Config.SUB_OPTIONS[subKey];
+      const checked = !!(autoCfg.protectedSubOptions && autoCfg.protectedSubOptions[subKey]);
+      subFilterHtml +=
+        '<label class="protect-chip ' + (checked ? 'checked' : '') + '">' +
+          '<input type="checkbox" data-toggle-protect-sub="' + subKey + '" ' + (checked ? 'checked' : '') + ' />' +
+          '<span>' + def.name + '</span>' +
+        '</label>';
+    });
+
+    const autoSalvagePanelHtml =
+      '<div class="auto-salvage-panel">' +
+        '<div class="auto-salvage-head">' +
+          '<div>' +
+            '<b class="text-gold" style="font-size:13.5px;">🧹 하위 장비 자동 정리 설정</b>' +
+            '<div class="text-sub" style="font-size:11.5px;margin-top:2px;">동일 병종·부위 현재 장착 장비보다 기본 전투력(점수)이 낮은 장비를 자동 분해 (광석 ' + salvagePct + '% 환급)</div>' +
+          '</div>' +
+          '<div class="auto-salvage-controls">' +
+            '<label class="anim-switch" title="제작 시 보호 필터에 해당하지 않는 하위 장비를 자동으로 분해·환급">' +
+              '<input type="checkbox" data-toggle-auto-salvage ' + (autoCfg.enabled ? 'checked' : '') + ' />' +
+              '<span class="anim-switch-slider"></span>' +
+              '<span class="anim-switch-label">자동 정리 ' + (autoCfg.enabled ? 'ON' : 'OFF') + '</span>' +
+            '</label>' +
+            '<button type="button" class="btn btn-sm" data-action="clean-inventory" ' + (inv.length === 0 || isOffseason ? 'disabled' : '') + '>' +
+              '🧹 인벤토리 하위 장비 일괄 정리 (' + inv.length + ')' +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="protect-two-row">' +
+          '<label class="protect-check-label">' +
+            '<input type="checkbox" data-toggle-protect-two ' + (autoCfg.protectTwoSubOptions ? 'checked' : '') + ' />' +
+            '<span><b>🛡️ 부가옵션 2줄 장비 무조건 보호</b> <small class="text-sub">(기본 전투력이 낮아도 자동 정리 제외)</small></span>' +
+          '</label>' +
+          '<span class="badge badge-protected">원하는 부가옵션 보호 필터</span>' +
+        '</div>' +
+        '<div class="protect-filter-grid">' + subFilterHtml + '</div>' +
+      '</div>';
+
+    let compareHtml = '';
+    const pending = state.pendingCraft;
+    if (pending) {
+      const pUnitCfg = PTE.Config.UNIT_TYPES[pending.unitId];
+      const curItem = player.equipment[pending.unitId][pending.slotId];
+      const evalPending = PTE.Engine.evaluateItemAgainstEquipped(player, pending, autoCfg);
+      const curUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId);
+      const nextUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId, pending);
+      const powerDiff = nextUnitStats.unitPower - curUnitStats.unitPower;
+      const diffBadge =
+        powerDiff > 0 ? '<span class="badge badge-emerald">▲ 전투력 +' + fmt(powerDiff) + '</span>' :
+        powerDiff < 0 ? '<span class="badge badge-crimson">▼ 전투력 ' + fmt(powerDiff) + '</span>' :
+                        '<span class="badge">변화 없음</span>';
+      const protectBadge = evalPending.isProtected
+        ? ' <span class="badge badge-protected">🛡️ 보호됨 (' + escapeHtml(evalPending.protectionReasons.join(', ')) + ')</span>'
+        : '';
+
+      const defDiffLine = pending.unitId === 'cavalry' && pending.slotId === 'sub'
+        ? '<div class="text-gold" style="font-size:11.5px;margin-top:4px;">예상 피해 감소율: ' + curUnitStats.estDefReductionPct + '% → <b>' + nextUnitStats.estDefReductionPct + '%</b></div>'
+        : '';
+
+      compareHtml =
+        '<div class="panel panel-gold" style="margin-top:14px;">' +
+          '<h3 class="panel-title"><span>✨ 신규 제작 장비 비교 (' + pUnitCfg.icon + ' ' + pUnitCfg.name + ')</span><span>' + diffBadge + protectBadge + '</span></h3>' +
+          '<div class="compare-box">' +
+            '<div class="compare-card">' +
+              '<div class="info-label">현재 장착 장비' + (curItem ? ' (기본 점수 ' + fmt(evalPending.equippedBaseScore) + ')' : '') + '</div>' +
+              (curItem
+                ? '<div class="slot-item-name" style="color:' + mineralColor(curItem.mineral) + '">' + curItem.name + ' Lv.' + curItem.level + '</div>' +
+                  '<div class="slot-stat-line">' + formatMainStats(curItem.mainStats) + '</div>' +
+                  (curItem.subOptions.length
+                    ? curItem.subOptions.map(function (o) { return '<div class="slot-sub-line">• ' + formatSubOption(o) + '</div>'; }).join('')
+                    : '<div class="text-muted" style="font-size:11.5px;">부가옵션 없음</div>')
+                : '<div class="text-muted" style="margin-top:8px;">비어 있음</div>') +
+            '</div>' +
+            '<div class="compare-card new-item">' +
+              '<div class="info-label text-gold">신규 제작 장비 (기본 점수 ' + fmt(evalPending.itemBaseScore) + ')' + (pending.level > 100 ? ' <span class="badge badge-masterwork">✨ Lv.101 명품!</span>' : '') + '</div>' +
+              '<div class="slot-item-name" style="color:' + mineralColor(pending.mineral) + '">' + pending.name + ' Lv.' + pending.level + '</div>' +
+              '<div class="slot-stat-line">' + formatMainStats(pending.mainStats) + '</div>' +
+              (pending.subOptions.length
+                ? pending.subOptions.map(function (o) { return '<div class="slot-sub-line">• ' + formatSubOption(o) + '</div>'; }).join('')
+                : '<div class="text-muted" style="font-size:11.5px;">부가옵션 없음</div>') +
+              defDiffLine +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button class="btn btn-gold" data-action="equip-pending" style="flex:1.2;">✓ 장착하기</button>' +
+            '<button class="btn btn-sm" data-action="store-pending" style="flex:0.8;">🎒 인벤토리 보관</button>' +
+            '<button class="btn" data-action="salvage-pending" style="flex:1;">♻️ 분해 (' + salvagePct + '% 환급)</button>' +
+          '</div>' +
+        '</div>';
+    }
+
+    // 보관 장비 인벤토리(장비 정리칸) 렌더링 — 항상 표시 + 일괄 분해(보호 외 / 하위 티어) + 개별 잠금(🔒)
+    const previewNonProt = PTE.Engine.previewBulkSalvage(state, 'non_protected');
+    const previewLower = PTE.Engine.previewBulkSalvage(state, 'lower_tier');
+    const oreSaleOverview = PTE.Engine.getOreSaleOverview(state, player.id);
+
+    function formatRefundSummaryInline(refundByMineral) {
+      const parts = PTE.Config.MINERAL_ORDER
+        .filter(function (id) { return refundByMineral[id] > 0; })
+        .map(function (id) {
+          const mc = PTE.Config.MINERALS[id];
+          return '<b style="color:' + mc.color + '">' + mc.icon + ' ' + mc.name + ' +' + fmt(refundByMineral[id]) + '</b>';
+        });
+      return parts.length ? parts.join(' · ') : '<span class="text-muted">없음</span>';
+    }
+
+    let invBodyHtml = '';
+    if (inv.length === 0) {
+      invBodyHtml =
+        '<div class="info-box" style="text-align:center;color:var(--text-sub);padding:18px;font-size:12.5px;">' +
+          '현재 정리칸(인벤토리)에 보관된 장비가 없습니다. 연속 제작이나 장비 교체 시 보관된 장비가 이곳에 쌓입니다.' +
+        '</div>';
+    } else {
+      let invCardsHtml = '';
+      inv.slice(0, 40).forEach(function (item) {
+        const ev = PTE.Engine.evaluateItemAgainstEquipped(player, item, autoCfg);
+        const uCfg = PTE.Config.UNIT_TYPES[item.unitId];
+        const isLocked = !!item.locked;
+        const cardCls = (isLocked ? 'is-locked ' : '') + (ev.isSuperior ? 'is-superior' : (ev.isProtected ? 'is-protected' : ''));
+        let statusBadge = '';
+        if (isLocked) {
+          statusBadge = '<span class="badge badge-gold">🔒 잠금</span>';
+        } else if (ev.isSuperior) {
+          statusBadge = '<span class="badge badge-emerald">▲ 상위 (+' + fmt(ev.baseScoreDiff) + ')</span>';
+        } else if (ev.isProtected) {
+          statusBadge = '<span class="badge badge-protected">🛡️ 보호됨</span>';
+        } else if (ev.isInferior) {
+          statusBadge = '<span class="badge badge-crimson">▼ 하위 (' + fmt(ev.baseScoreDiff) + ')</span>';
+        } else {
+          statusBadge = '<span class="badge">동급</span>';
+        }
+        const reasonLine = ev.protectionReasons.length > 0
+          ? '<div style="font-size:11px;color:#7dd3fc;margin-top:2px;">보호 필터: ' + escapeHtml(ev.protectionReasons.join(', ')) + '</div>'
+          : '';
+        const subsHtml = item.subOptions && item.subOptions.length
+          ? item.subOptions.map(function (o) { return '<div class="slot-sub-line">• ' + formatSubOption(o) + '</div>'; }).join('')
+          : '<div class="text-muted" style="font-size:11px;">부가옵션 없음</div>';
+        const mwBadge = item.level > 100 ? ' <span class="badge badge-masterwork">✨명품</span>' : '';
+        const pDeltaText = ev.unitPowerDelta >= 0
+          ? '<span class="text-emerald">전투력 +' + fmt(ev.unitPowerDelta) + '</span>'
+          : '<span class="text-crimson">전투력 ' + fmt(ev.unitPowerDelta) + '</span>';
+
+        invCardsHtml +=
+          '<div class="inventory-card ' + cardCls.trim() + '">' +
+            '<div>' +
+              '<div class="inventory-card-head">' +
+                '<div class="slot-item-name" style="color:' + mineralColor(item.mineral) + ';font-size:13px;">' +
+                  uCfg.icon + ' ' + item.name + ' Lv.' + item.level + mwBadge +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:5px;">' +
+                  statusBadge +
+                  '<button type="button" class="btn-lock-toggle ' + (isLocked ? 'locked' : '') + '" data-action="toggle-inv-lock" data-item-id="' + item.id + '" title="' + (isLocked ? '잠금 해제' : '잠금 설정 (일괄 분해 제외)') + '">' + (isLocked ? '🔒' : '🔓') + '</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="slot-stat-line">' + formatMainStats(item.mainStats) + ' · <small>' + pDeltaText + '</small></div>' +
+              subsHtml +
+              reasonLine +
+            '</div>' +
+            '<div class="inventory-card-actions">' +
+              '<button type="button" class="btn btn-gold btn-sm" data-action="equip-inv-item" data-item-id="' + item.id + '" style="flex:1;" ' + (isOffseason ? 'disabled' : '') + '>✓ 장착</button>' +
+              '<button type="button" class="btn btn-sm" data-action="salvage-inv-item" data-item-id="' + item.id + '" style="flex:1;" ' + (isOffseason || isLocked ? 'disabled' : '') + ' title="' + (isLocked ? '잠금 해제 후 분해 가능' : '개별 분해') + '">' + (isLocked ? '🔒 잠김' : '♻️ 분해') + '</button>' +
+            '</div>' +
+          '</div>';
+      });
+      invBodyHtml =
+        '<div class="inventory-list">' + invCardsHtml + '</div>' +
+        (inv.length > 40 ? '<div class="text-sub" style="font-size:11.5px;margin-top:8px;">최신 40개까지 표시 중 (일괄 분해 버튼으로 빠르게 정리하세요)</div>' : '');
+    }
+
+    const previewLineHtml =
+      '<div class="inv-preview-bar">' +
+        '<span>♻️ <b>보호 외 일괄 분해</b> 예상 환급 (' + previewNonProt.refundPct + '%): ' +
+          (previewNonProt.targetCount > 0
+            ? '<b>' + previewNonProt.targetCount + '개</b> → ' + formatRefundSummaryInline(previewNonProt.refundByMineral)
+            : '<span class="text-muted">대상 0개 (잠금/보호 필터 제외)</span>') +
+        '</span>' +
+        (previewLower.targetCount > 0
+          ? '<span>⬇️ 하위 티어만: <b>' + previewLower.targetCount + '개</b> (' + formatRefundSummaryInline(previewLower.refundByMineral) + ')</span>'
+          : '') +
+      '</div>';
+
+    const inventoryHtml =
+      '<div class="panel" style="margin-top:14px;">' +
+        '<div class="inv-toolbar">' +
+          '<h3 class="panel-title" style="margin:0;border:none;padding:0;">' +
+            '<span>🎒 장비 정리칸 · 인벤토리 (' + inv.length + '개)</span>' +
+          '</h3>' +
+          '<div class="inv-bulk-btns">' +
+            '<button type="button" class="btn btn-crimson btn-sm" data-action="open-bulk-salvage" data-salvage-mode="non_protected" ' + (previewNonProt.targetCount === 0 || isOffseason ? 'disabled' : '') + '>' +
+              '♻️ 보호 외 일괄 분해 (' + previewNonProt.targetCount + '개)' +
+            '</button>' +
+            '<button type="button" class="btn btn-sm" data-action="open-bulk-salvage" data-salvage-mode="lower_tier" ' + (previewLower.targetCount === 0 || isOffseason ? 'disabled' : '') + ' title="잠금 제외, 현재 최고 해금 대장간(' + previewLower.highestForgeMineralName + ')보다 낮은 티어 장비만 분해">' +
+              '⬇️ 하위 티어만 일괄 분해 (' + previewLower.targetCount + '개)' +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+        previewLineHtml +
+        invBodyHtml +
+      '</div>' +
+      '<div class="ore-sale-inline-banner">' +
+        '<div>' +
+          '<b class="text-gold" style="font-size:13.5px;">💰 불필요한 하위 광물 금화(골드) 판매</b>' +
+          '<div class="text-sub" style="font-size:12px;margin-top:2px;">' +
+            (oreSaleOverview.sellableMineralCount > 0
+              ? '현재 대장간 [' + oreSaleOverview.highestForgeMineralName + '] 미만 하위 광물 ' + oreSaleOverview.sellableMineralCount + '종 판매 가능 · 보유 ' + fmt(oreSaleOverview.totalSellableOres) + '개 → 예상 <b class="text-gold">+' + fmt(oreSaleOverview.totalSellableGold) + 'G</b>'
+              : '현재 [' + oreSaleOverview.highestForgeMineralName + '] 대장간 단계입니다. 청동 이상 승급 후 이전 티어 광물 판매가 해금됩니다.') +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+          '<button type="button" class="btn btn-gold btn-sm" data-action="open-ore-sale">💰 하위 광물 판매 창 열기</button>' +
+          (oreSaleOverview.totalSellableGold > 0 && !isOffseason
+            ? '<button type="button" class="btn btn-emerald btn-sm" data-action="sell-all-ores">⚡ 일괄 판매 (+' + fmt(oreSaleOverview.totalSellableGold) + 'G)</button>'
+            : '') +
+        '</div>' +
+      '</div>';
+
+    const uStats = PTE.Engine.computeUnitStats(player, unitId);
+    const caps = PTE.Config.COMBAT_RULES.caps;
+
+    function capBar(label, val, rawVal, maxCap) {
+      const pct = Math.min(100, (val / maxCap) * 100);
+      const isCapped = rawVal >= maxCap;
+      return (
+        '<div class="cap-bar-row">' +
+          '<div class="cap-bar-head">' +
+            '<span>' + label + '</span>' +
+            '<span><b class="' + (isCapped ? 'text-gold' : '') + '">' + val + '%</b> <small class="text-muted">/ 최대 ' + maxCap + '%</small>' + (isCapped ? ' <span class="text-gold">(상한)</span>' : '') + '</span>' +
+          '</div>' +
+          '<div class="cap-bar-track"><div class="cap-bar-fill ' + (isCapped ? 'capped' : '') + '" style="width:' + pct + '%"></div></div>' +
+        '</div>'
+      );
+    }
+
+    container.innerHTML =
+      '<div class="forge-layout">' +
+        '<div>' +
+          '<div class="panel panel-gold">' +
+            '<h3 class="panel-title"><span>⚒️ 대장간 (병종 일괄 장비)</span><span class="text-sub" style="font-size:12px;">공격 3종=공격력 · 방어구 4종=체력 · 마갑=방어력</span></h3>' +
+            '<div class="mineral-tabs">' + mineralTabsHtml + '</div>' +
+            forgeCtrlHtml +
+            '<div class="unit-subtabs">' + unitTabsHtml + '</div>' +
+            '<div class="equip-slots-grid">' + slotsHtml + '</div>' +
+            '<div class="craft-action-row">' +
+              '<button class="btn btn-gold craft-btn-main" data-action="craft-equip" ' + (!canCraftOne ? 'disabled' : '') + '>' +
+                '🔨 1회 제작 [' + unitCfg.name + ' ' + targetSlotLabel + ']<br/><small>(' + mCfg.name + ' 광석 ' + fmt(oreCost) + '개)</small>' +
+              '</button>' +
+              '<button class="btn btn-emerald craft-btn-main" data-action="craft-equip-10" ' + (!canCraftBatch ? 'disabled' : '') + '>' +
+                batchBtnLabel +
+              '</button>' +
+            '</div>' +
+            autoSalvagePanelHtml +
+          '</div>' +
+          compareHtml +
+          inventoryHtml +
+        '</div>' +
+
+        '<div class="panel">' +
+          '<h3 class="panel-title">' +
+            '<span>' + unitCfg.icon + ' ' + unitCfg.name + ' 합산 전투 스탯</span>' +
+            '<span class="badge badge-gold">1인 전투력 ' + fmt(uStats.unitPower) + '</span>' +
+          '</h3>' +
+          '<div class="stat-row"><span>최종 공격력</span><b>' + fmt(uStats.atk) + ' <small class="text-emerald">(전체 공 +' + uStats.atkPct + '%)</small></b></div>' +
+          '<div class="stat-row"><span>최종 체력 (방어구 4종)</span><b>' + fmt(uStats.hp) + ' <small class="text-emerald">(전체 체 +' + uStats.hpPct + '%)</small></b></div>' +
+          '<div class="stat-row"><span>최종 방어력' + (unitId === 'cavalry' ? ' (마갑)' : '') + '</span><b class="' + (unitId === 'cavalry' ? 'text-gold' : '') + '">' + fmt(uStats.def) + '</b></div>' +
+          '<div class="stat-row"><span>예상 피해 감소율 (동급 ATK ' + fmt(uStats.refAtkForDef) + ' 기준)</span><b class="' + (unitId === 'cavalry' ? 'text-gold' : 'text-emerald') + '">-' + uStats.estDefReductionPct + '%</b></div>' +
+          '<div class="stat-row"><span>공격속도</span><b>' + uStats.atkSpeed + ' <small class="text-sub">(+' + uStats.atkSpeedPct + '%)</small></b></div>' +
+          '<div class="stat-row"><span>치명타 피해 배율</span><b>' + (150 + uStats.critDamage).toFixed(1) + '%</b></div>' +
+          '<div class="stat-row"><span>턴당 체력회복%</span><b>+' + uStats.regenPct + '%</b></div>' +
+          '<div class="stat-row"><span>흡혈%</span><b>+' + uStats.lifestealPct + '%</b></div>' +
+          '<hr style="border:none;border-top:1px solid var(--border-iron);margin:12px 0;" />' +
+          '<div class="info-label" style="margin-bottom:8px;">확률 및 방어 상한 현황</div>' +
+          capBar('방어력 피해 감소율 (동급 기준)', uStats.estDefReductionPct, uStats.raw.defReductionPct, uStats.defReductionCap) +
+          capBar('치명타 확률', uStats.critRate, uStats.raw.critRate, caps.critRate) +
+          capBar('블럭 확률 (방패)', uStats.blockRate, uStats.raw.blockRate, uStats.blockCap) +
+          capBar('회피 확률', uStats.evasion, uStats.raw.evasion, caps.evasion) +
+          capBar('더블공격 확률', uStats.doubleAttack, uStats.raw.doubleAttack, caps.doubleAttack) +
+          '<div class="info-box" style="margin-top:12px;font-size:11.5px;color:var(--text-sub);">' +
+            '💡 <b>방어 공식</b>: <code>방어력 / (방어력 + 공격자 공격력 × 1.5)</code>, 최대 ' + uStats.defReductionCap + '% 감소 (최소 피해 1 보장).' +
+            (unitId === 'infantry' && uStats.counterAttackPct > 0 ? '<br/>🛡️ <b>방패 숙련</b>: 블럭 발동 시 공격력의 ' + uStats.counterAttackPct + '% 반격!' : '') +
+            (unitId === 'cavalry' && uStats.firstChargeBonusPct > 0 ? '<br/>🐎 <b>중갑 기마술</b>: 첫 타격 돌격 피해 +' + uStats.firstChargeBonusPct + '%!' : '') +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  // ========================
+  // 6. 탭 5: 연구소 (3개 카테고리 · 16종 연구)
+  // ========================
+
+  function renderResearchTab(state) {
+    const container = document.getElementById('view-research');
+    const player = PTE.Engine.getMyLord(state);
+    if (!player) {
+      container.innerHTML = renderSpectatorTabPlaceholder('연구소');
+      return;
+    }
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const activeCat = uiState.researchCategory || 'resource';
+
+    let catTabsHtml = '<div class="research-cat-tabs">';
+    PTE.Config.RESEARCH_CATEGORIES.forEach(function (cat) {
+      const items = PTE.Config.RESEARCH_ORDER.filter(function (id) {
+        return PTE.Config.RESEARCH_CONFIG[id].category === cat.id;
+      });
+      const totalLv = items.reduce(function (acc, id) { return acc + (player.research[id] || 0); }, 0);
+      const maxSum = items.reduce(function (acc, id) { return acc + PTE.Config.RESEARCH_CONFIG[id].maxLevel; }, 0);
+      catTabsHtml +=
+        '<button type="button" class="research-cat-btn ' + (cat.id === activeCat ? 'active' : '') + '" data-research-cat="' + cat.id + '">' +
+          '<div style="display:flex;justify-content:space-between;width:100%;align-items:center;">' +
+            '<b style="font-size:14.5px;">' + cat.icon + ' ' + cat.name + '</b>' +
+            '<span class="badge badge-gold">' + totalLv + ' / ' + maxSum + '</span>' +
+          '</div>' +
+          '<small class="text-sub">' + cat.desc + '</small>' +
+        '</button>';
+    });
+    catTabsHtml += '</div>';
+
+    let cardsHtml = '';
+    PTE.Config.RESEARCH_ORDER.forEach(function (rId) {
+      const cfg = PTE.Config.RESEARCH_CONFIG[rId];
+      if (cfg.category !== activeCat) return;
+      const lv = player.research[rId] || 0;
+      const isMax = lv >= cfg.maxLevel;
+      const cost = cfg.costAt(lv);
+      const curText = cfg.effectFormatter ? cfg.effectFormatter(lv) : ('+' + (lv * cfg.bonusPerLevel) + cfg.unit);
+      const nextText = isMax ? 'MAX' : (cfg.effectFormatter ? cfg.effectFormatter(lv + 1) : ('+' + ((lv + 1) * cfg.bonusPerLevel) + cfg.unit));
+
+      cardsHtml +=
+        '<div class="panel panel-gold research-card">' +
+          '<div>' +
+            '<h3 class="panel-title">' +
+              '<span>' + cfg.icon + ' ' + cfg.name + '</span>' +
+              '<div style="display:flex;align-items:center;gap:5px;">' +
+                '<span class="badge badge-gold">Lv.' + lv + ' / ' + cfg.maxLevel + '</span>' +
+                '<button type="button" class="btn-info-chip" data-action="open-research-info" data-research-id="' + rId + '" aria-label="연구 상세">ℹ️</button>' +
+              '</div>' +
+            '</h3>' +
+            '<p class="text-sub" style="margin:0 0 12px;font-size:12.5px;">' + cfg.desc + '</p>' +
+            '<div class="progress-track"><div class="progress-fill" style="width:' + ((lv / cfg.maxLevel) * 100) + '%"></div></div>' +
+            '<div class="info-box" style="margin-top:10px;">' +
+              '<div class="info-label">현재 효과</div>' +
+              '<div style="font-size:13px;font-weight:700;color:var(--emerald);margin-top:2px;">' + curText + '</div>' +
+              (isMax
+                ? ''
+                : '<div class="info-label" style="margin-top:6px;">다음 단계 (Lv.' + (lv + 1) + ')</div><div style="font-size:12.5px;font-weight:700;color:var(--gold);margin-top:2px;">' + nextText + '</div>') +
+            '</div>' +
+          '</div>' +
+          '<button class="btn btn-gold" data-action="upgrade-research" data-research="' + rId + '" ' + (isMax || player.gold < cost || isOffseason ? 'disabled' : '') + '>' +
+            (isMax ? '연구 완료 (최대 단계)' : '연구 진행 (' + fmt(cost) + ' 골드)') +
+          '</button>' +
+        '</div>';
+    });
+
+    container.innerHTML = catTabsHtml + '<div class="research-grid">' + cardsHtml + '</div>';
+  }
+
+  // ========================
+  // 7. 탭 6: 명예의 전당 (Hall of Fame)
+  // ========================
+
+  function renderTitleAwardsGrid(titles) {
+    let html = '<div class="titles-award-grid">';
+    PTE.Config.SEASON_TITLE_ORDER.forEach(function (tId) {
+      const def = PTE.Config.SEASON_TITLES[tId];
+      const w = titles && titles[tId] ? titles[tId] : null;
+      const metricUnit =
+        tId === 'champion' ? '점' :
+        tId === 'pioneer' ? '단계' :
+        tId === 'blacksmith' ? '회 제작' : '승';
+      html +=
+        '<div class="title-award-card ' + (tId === 'champion' ? 'is-champ-award' : '') + '">' +
+          '<div class="title-award-icon">' + def.icon + '</div>' +
+          '<div style="font-weight:700;font-size:12.5px;color:var(--gold);">' + def.name + '</div>' +
+          '<div class="text-muted" style="font-size:11px;margin-bottom:6px;">' + def.metricLabel + '</div>' +
+          (w
+            ? '<div style="font-weight:700;font-size:13px;"><span class="lord-dot" style="background:' + w.color + '"></span>' + escapeHtml(w.lordName) + '</div>' +
+              '<div class="text-emerald" style="font-size:11.5px;margin-top:2px;">' + fmt(w.metricValue) + metricUnit + '</div>'
+            : '<div class="text-muted" style="font-size:12px;">수상자 없음</div>') +
+        '</div>';
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function renderRankingsTableHtml(rankings, myUid) {
+    let rows = '';
+    if (!rankings || rankings.length === 0) {
+      rows = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:12px;">참여 기록이 없습니다.</td></tr>';
+    } else {
+      rankings.forEach(function (r) {
+        const isChamp = r.rank === 1;
+        const isMe = !!(myUid && r.lordId === myUid);
+        rows +=
+          '<tr class="' + (isMe ? 'is-player ' : '') + (isChamp ? 'is-champion' : '') + '">' +
+            '<td><b>' + r.rank + '위</b></td>' +
+            '<td><span class="lord-dot" style="background:' + r.color + '"></span>' +
+              (isChamp ? '👑 ' : '') + escapeHtml(r.lordName) +
+              (r.kingdomName ? ' <small class="' + (isMe ? 'text-gold' : 'text-sub') + '">[' + escapeHtml(r.kingdomName) + ']</small>' : '') +
+            '</td>' +
+            '<td class="text-gold"><b>' + fmt(r.totalScore) + '</b></td>' +
+            '<td>' + fmt(r.territoryScore) + '</td>' +
+            '<td>' + fmt(r.mineScore) + '</td>' +
+            '<td>' + r.totalCastles + '</td>' +
+          '</tr>';
+      });
+    }
+    return (
+      '<div class="table-scroll-wrap">' +
+        '<table class="ranking-table">' +
+          '<thead><tr><th>순위</th><th>영주</th><th>통합 점수</th><th>영토 점수</th><th>광산 점수</th><th>최종 성</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody>' +
+        '</table>' +
+      '</div>'
+    );
+  }
+
+  function renderHofTab(state) {
+    const container = document.getElementById('view-hof');
+    const player = PTE.Engine.getMyLord(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    const prevChamp = state.season.prevChampionId ? state.lords[state.season.prevChampionId] : null;
+    const prevChampName = prevChamp ? prevChamp.name : state.season.prevChampionName;
+    const prevChampKingdom = prevChamp ? prevChamp.kingdomName : state.season.prevChampionKingdom;
+    const activeBuff = player ? PTE.Engine.getLordActiveTitleBuff(player) : null;
+    const playerIsChamp = !!(player && PTE.Engine.isPrevChampion(state, player.id));
+
+    let historyHtml = '';
+    if (!state.hallOfFame || state.hallOfFame.length === 0) {
+      historyHtml =
+        '<div class="panel" style="text-align:center;padding:36px 20px;">' +
+          '<div style="font-size:32px;margin-bottom:8px;">🏛️</div>' +
+          '<div style="font-weight:700;color:var(--gold);margin-bottom:6px;">아직 종료된 시즌 기록이 없습니다</div>' +
+          '<p class="text-sub" style="margin:0;font-size:13px;">매주 일요일 22:00(KST) 시즌이 종료되면 참여 영주들의 최종 순위와 [제국의 황제] 등 5대 칭호 수상자가 이곳에 영구 등재됩니다.</p>' +
+        '</div>';
+    } else {
+      state.hallOfFame.forEach(function (rec) {
+        const dateStr = new Date(rec.settledAt).toLocaleString('ko-KR');
+        historyHtml +=
+          '<div class="panel panel-gold hof-season-card">' +
+            '<h3 class="panel-title">' +
+              '<span>🏆 제' + rec.seasonNumber + '시즌 영구 기록</span>' +
+              '<span class="badge badge-gold">제국의 황제: 👑 ' + escapeHtml(rec.championName) + ' · ' + dateStr + '</span>' +
+            '</h3>' +
+            renderTitleAwardsGrid(rec.titles) +
+            renderRankingsTableHtml(rec.rankings, myUid) +
+          '</div>';
+      });
+    }
+
+    container.innerHTML =
+      '<div class="hof-summary-grid">' +
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title"><span>👑 현 시즌 [제국의 황제] 특권 현황</span><span class="badge badge-gold">제' + state.season.number + '시즌</span></h3>' +
+          (prevChampName
+            ? '<div class="info-box">' +
+                '<div class="info-label">직전 시즌 [제국의 황제] (황금 본성 · 왕관 상시 적용)</div>' +
+                '<div class="info-value champion-name-badge">👑 ' + escapeHtml(prevChampName) +
+                  (prevChampKingdom ? ' (' + escapeHtml(prevChampKingdom) + ')' : '') +
+                '</div>' +
+                '<div class="text-sub" style="font-size:12px;margin-top:4px;">직전 시즌 <b>[제국의 황제]</b>의 영토를 탈취 시 1시간 세금 2배 <b>[제국에 도전한 자]</b> 버프가 발동됩니다.</div>' +
+              '</div>'
+            : '<div class="info-box"><div class="text-sub">아직 직전 시즌 [제국의 황제]가 없습니다. 제1시즌의 초대 황제에 도전하세요!</div></div>') +
+        '</div>' +
+
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title"><span>🎖️ 나의 이번 시즌 칭호 버프</span><span class="badge">1시즌 유지 · 변경 불가</span></h3>' +
+          '<div class="info-box">' +
+            (activeBuff
+              ? '<div class="info-label">현재 확정된 칭호 어드밴티지</div>' +
+                '<div class="info-value text-gold">' + activeBuff.icon + ' ' + activeBuff.name + '</div>' +
+                '<div class="text-emerald" style="font-size:12.5px;margin-top:3px;">효과: ' + activeBuff.effectLabel + '</div>'
+              : '<div class="info-label">현재 활성 칭호 버프</div><div class="info-value text-sub">' + (player ? '없음 (시즌 종료 시 부문 1위 달성 시 다음 시즌 적용)' : '관전 모드') + '</div>') +
+            (playerIsChamp
+              ? '<div class="text-gold" style="font-size:11.5px;margin-top:6px;">✨ [제국의 황제] 전용 황금 본성·왕관 꾸미기가 상시 적용 중입니다.</div>'
+              : '') +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      historyHtml;
+  }
+
+  // ========================
+  // 8. 시즌 종료 정산 팝업 & 중복 칭호 선택 팝업 (오프시즌 사전 선택 지원)
+  // ========================
+
+  function openSeasonEndModal(state) {
+    const rec = state.season.pendingSettlement;
+    if (!rec) return;
+    const modal = document.getElementById('season-end-modal');
+    const titleEl = document.getElementById('season-end-title');
+    const bodyEl = document.getElementById('season-end-body');
+    const preBtn = document.getElementById('btn-open-preselect-title');
+    const myUid = PTE.Engine.getMyLordId(state);
+    const me = PTE.Engine.getMyLord(state);
+
+    if (titleEl) titleEl.textContent = '🏆 제' + rec.seasonNumber + '시즌 종료 정산';
+
+    const pendingChoices = me ? me.pendingTitleChoices : null;
+    const hasChoices = !!(pendingChoices && pendingChoices.choices && pendingChoices.choices.length >= 2);
+    if (preBtn) {
+      if (hasChoices) {
+        preBtn.classList.remove('hidden');
+        preBtn.textContent = me.preselectedTitleBuffId
+          ? '🎖️ 사전 선택한 칭호 변경하기'
+          : '🎖️ 다음 시즌 적용 칭호 미리 선택하기';
+      } else {
+        preBtn.classList.add('hidden');
+      }
+    }
+
+    const myRow = (rec.rankings || []).find(function (r) { return r.lordId === myUid; });
+    const myRankText = myRow ? (myRow.rank + '위') : '미참여';
+    const myTitles = (rec.earnedByLord && myUid && rec.earnedByLord[myUid]) ? rec.earnedByLord[myUid] : [];
+    const myTitlesText = myTitles.length > 0
+      ? myTitles.map(function (tId) { return PTE.Config.SEASON_TITLES[tId].icon + ' ' + PTE.Config.SEASON_TITLES[tId].name; }).join(', ')
+      : '획득 칭호 없음';
+
+    const offRem = PTE.Engine.getOffseasonRemainingSeconds(state);
+    const topScore = rec.rankings && rec.rankings[0] ? rec.rankings[0].totalScore : 0;
+
+    if (bodyEl) {
+      bodyEl.innerHTML =
+        '<div class="settlement-champ-banner">' +
+          '<div style="font-size:28px;">👑</div>' +
+          '<div style="font-family:var(--font-display);font-size:19px;font-weight:900;color:var(--gold);">제' + rec.seasonNumber + '시즌 제국의 황제: ' + escapeHtml(rec.championName) + '</div>' +
+          '<div class="text-sub" style="font-size:12.5px;margin-top:4px;">최종 통합 점수 <b class="text-gold">' + fmt(topScore) + '점</b> · 나의 최종 순위: <b class="text-emerald">' + myRankText + '</b> · 획득 칭호: <b class="text-gold">' + myTitlesText + '</b></div>' +
+        '</div>' +
+        '<h4 style="margin:0 0 6px;color:var(--gold);font-family:var(--font-display);">🎖️ 시즌 칭호 수상자 5종</h4>' +
+        renderTitleAwardsGrid(rec.titles) +
+        '<h4 style="margin:12px 0 6px;color:var(--gold);font-family:var(--font-display);">📊 참여 영주 최종 순위표 (명예의 전당 영구 등재)</h4>' +
+        renderRankingsTableHtml(rec.rankings, myUid) +
+        '<div class="score-guide-note">' +
+          '📊 <b>통합 점수 산정 기준</b>: 영토 패권(소형 10점/시 · 대형 30점/시 · 결전의 날 2배) + 광산 돌파 보조 점수(구리 5 ~ 오리하르콘 60점/층 · 160층 만점 4,300점)' +
+        '</div>' +
+        '<div class="info-box" style="margin-top:12px;font-size:12px;color:var(--text-sub);">' +
+          '🌙 <b>오프시즌 안내</b>: 일요일 22:00 ~ 월요일 08:00 KST 동안 자원·점수·전투가 중단되며, <b>월요일 08:00</b>(남은 시간 ' + fmtTime(offRem) + ')에 자동으로 제' + (rec.seasonNumber + 1) + '시즌이 개막합니다.<br/>' +
+          '• 새 시즌 개막 시 영토·광산·재화·건물·장비·병력은 초기화되며, <b>나라/영주 이름·본성 위치·명예의 전당·직전 시즌 칭호</b>는 이월됩니다.' +
+        '</div>';
+    }
+
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function closeSeasonEndModal() {
+    const modal = document.getElementById('season-end-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function openTitleSelectModal(state) {
+    const me = PTE.Engine.getMyLord(state);
+    const data = me ? me.pendingTitleChoices : state.season.pendingTitleChoices;
+    if (!data) return;
+    const modal = document.getElementById('title-select-modal');
+    const heading = document.getElementById('title-select-heading');
+    const bodyEl = document.getElementById('title-select-body');
+    const confirmBtn = document.getElementById('btn-confirm-title-choice');
+    const closeBtn = document.getElementById('btn-close-title-modal');
+
+    const isOffseasonPreselect = state.season.status === 'offseason';
+    const currentSelection = isOffseasonPreselect
+      ? ((me && me.preselectedTitleBuffId) || (data.choices[0] ? data.choices[0].id : null))
+      : (data.choices[0] ? data.choices[0].id : null);
+
+    uiState.selectedTitleBuffId = currentSelection;
+
+    if (heading) {
+      heading.textContent = isOffseasonPreselect
+        ? '🎖️ 제' + data.nextSeasonNumber + '시즌 적용 칭호 사전 선택 (오프시즌)'
+        : '🎖️ 제' + data.nextSeasonNumber + '시즌 적용 칭호 확정';
+    }
+    if (closeBtn) {
+      closeBtn.classList.toggle('hidden', !isOffseasonPreselect);
+    }
+    if (confirmBtn) {
+      confirmBtn.disabled = !uiState.selectedTitleBuffId;
+      confirmBtn.textContent = isOffseasonPreselect
+        ? '✓ 다음 시즌 적용 칭호 예약 저장'
+        : '✓ 선택한 칭호로 제' + data.nextSeasonNumber + '시즌 진행';
+    }
+
+    let cardsHtml = '<div class="title-choice-grid">';
+    data.choices.forEach(function (c) {
+      const isSel = c.id === uiState.selectedTitleBuffId;
+      cardsHtml +=
+        '<button type="button" class="title-choice-card ' + (isSel ? 'selected' : '') + '" data-select-title-buff="' + c.id + '">' +
+          '<div style="font-size:20px;margin-bottom:4px;">' + c.icon + '</div>' +
+          '<div style="font-weight:700;font-size:14px;color:var(--gold);">' + c.name + '</div>' +
+          '<div class="text-emerald" style="font-size:12.5px;margin-top:4px;">' + c.effectLabel + '</div>' +
+        '</button>';
+    });
+    cardsHtml += '</div>';
+
+    if (bodyEl) {
+      bodyEl.innerHTML =
+        '<p style="margin:0 0 8px;font-size:13px;">직전 시즌에서 칭호를 2개 이상 획득했습니다! <b>제' + data.nextSeasonNumber + '시즌에 적용할 칭호 버프 1개</b>를 선택하세요.</p>' +
+        '<div class="info-box" style="font-size:12px;color:var(--text-sub);margin-bottom:10px;">' +
+          '• 선택한 칭호 버프는 <b>새 시즌 개막(월요일 08:00) 후 1시즌 동안 고정</b>되며 시즌 중 변경·중첩할 수 없습니다.' +
+          (isOffseasonPreselect ? ' (오프시즌 중에는 개막 전까지 변경 가능)' : '') + '<br/>' +
+          (data.isEmperor
+            ? '• <b class="text-gold">👑 [제국의 황제] 전용 황금 본성·왕관 꾸미기</b>는 다른 부문 칭호 버프를 선택하더라도 그대로 유지됩니다!'
+            : '') +
+        '</div>' +
+        cardsHtml;
+    }
+
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function selectTitleChoiceCard(buffId) {
+    uiState.selectedTitleBuffId = buffId;
+    document.querySelectorAll('[data-select-title-buff]').forEach(function (el) {
+      el.classList.toggle('selected', el.getAttribute('data-select-title-buff') === buffId);
+    });
+    const confirmBtn = document.getElementById('btn-confirm-title-choice');
+    if (confirmBtn) confirmBtn.disabled = !buffId;
+  }
+
+  function closeTitleSelectModal() {
+    const modal = document.getElementById('title-select-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  // ========================
+  // 9. 실시간 전투 애니메이션 플레이어
+  // ========================
+
+  function updateAnimSpeedButton(state) {
+    const btn = document.getElementById('btn-anim-speed');
+    if (!btn) return;
+    const sp = state && state.settings ? state.settings.battleAnimSpeed : 1;
+    btn.textContent = sp === 2 ? '⏩ 2배속 ON' : '⏩ 1배속 (2배속 전환)';
+    btn.className = 'btn btn-sm ' + (sp === 2 ? 'btn-emerald' : '');
+  }
+
+  function renderArenaSquads(sideKey, snapshot, isMineEnemy, isBossStage) {
+    const elId = sideKey === 'atk' ? 'anim-atk-squads' : 'anim-def-squads';
+    const host = document.getElementById(elId);
+    if (!host) return;
+
+    const enemyMineIcons = {
+      infantry: { icon: isBossStage ? '👹' : '🗿', name: isBossStage ? '광산 수호자' : '광산 골렘' },
+      cavalry:  { icon: isBossStage ? '🐗' : '🐺', name: '어둠 돌격수' },
+      archer:   { icon: '🏹', name: '암흑 궁수' }
+    };
+
+    let html = '';
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const sq = snapshot[u];
+      const uCfg = PTE.Config.UNIT_TYPES[u];
+      const icon = sideKey === 'def' && isMineEnemy ? enemyMineIcons[u].icon : uCfg.icon;
+      const label = sideKey === 'def' && isMineEnemy ? enemyMineIcons[u].name : uCfg.name;
+      const pct = sq.maxHp > 0 ? Math.max(0, Math.min(100, (sq.hp / sq.maxHp) * 100)) : 0;
+
+      html +=
+        '<div class="squad-card ' + (sq.count <= 0 ? 'is-dead' : '') + '" id="squad-' + sideKey + '-' + u + '">' +
+          '<div class="squad-icon">' + icon + '</div>' +
+          '<div class="squad-meta">' +
+            '<div class="squad-top-line">' +
+              '<b>' + label + '</b>' +
+              '<span id="squad-cnt-' + sideKey + '-' + u + '">' + sq.count + ' / ' + sq.initialCount + '명</span>' +
+            '</div>' +
+            '<div class="squad-hp-track">' +
+              '<div class="squad-hp-fill" id="squad-hp-' + sideKey + '-' + u + '" style="width:' + pct.toFixed(1) + '%"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="squad-float-layer" id="squad-float-' + sideKey + '-' + u + '"></div>' +
+        '</div>';
+    });
+
+    host.innerHTML = html;
+  }
+
+  function triggerCssClass(el, cls, ms) {
+    if (!el) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    setTimeout(function () {
+      el.classList.remove(cls);
+    }, ms || 300);
+  }
+
+  function spawnProjectile(side, actorUnit) {
+    const layer = document.getElementById('anim-vfx-layer');
+    if (!layer) return;
+    const proj = document.createElement('div');
+    const symbol = actorUnit === 'archer' ? '🏹' : actorUnit === 'cavalry' ? '⚡' : '⚔️';
+    const topPos = actorUnit === 'infantry' ? '20%' : actorUnit === 'cavalry' ? '48%' : '76%';
+    proj.className = 'vfx-projectile ' + (side === 'atk' ? 'fly-right' : 'fly-left');
+    proj.style.top = topPos;
+    proj.textContent = symbol;
+    layer.appendChild(proj);
+    setTimeout(function () {
+      if (proj.parentNode) proj.parentNode.removeChild(proj);
+    }, 280);
+  }
+
+  function spawnFloatPopup(sideKey, unitId, mainText, mainClass, tags) {
+    const layer = document.getElementById('squad-float-' + sideKey + '-' + unitId);
+    if (!layer) return;
+    const pop = document.createElement('div');
+    pop.className = 'float-pop';
+
+    let tagsHtml = '';
+    if (tags && tags.length) {
+      tagsHtml = '<div class="float-tags">' + tags.map(function (t) {
+        return '<span class="float-tag ' + t.cls + '">' + t.label + '</span>';
+      }).join('') + '</div>';
+    }
+
+    pop.innerHTML =
+      '<div class="float-dmg ' + (mainClass || '') + '">' + mainText + '</div>' +
+      tagsHtml;
+    layer.appendChild(pop);
+    setTimeout(function () {
+      if (pop.parentNode) pop.parentNode.removeChild(pop);
+    }, 760);
+  }
+
+  function updateSquadBar(sideKey, unitId, hpAfter, maxHp, countAfter) {
+    const card = document.getElementById('squad-' + sideKey + '-' + unitId);
+    const cntEl = document.getElementById('squad-cnt-' + sideKey + '-' + unitId);
+    const hpEl = document.getElementById('squad-hp-' + sideKey + '-' + unitId);
+    if (cntEl) {
+      const parts = cntEl.textContent.split('/');
+      const initStr = parts[1] ? parts[1].trim() : countAfter + '명';
+      cntEl.textContent = countAfter + ' / ' + initStr;
+    }
+    if (hpEl) {
+      const pct = maxHp > 0 ? Math.max(0, Math.min(100, (hpAfter / maxHp) * 100)) : 0;
+      hpEl.style.width = pct.toFixed(1) + '%';
+    }
+    if (card) {
+      card.classList.toggle('is-dead', countAfter <= 0);
+    }
+  }
+
+  function showArenaBanner(title, sub, durationMs, cb) {
+    const banner = document.getElementById('anim-banner');
+    if (!banner) {
+      if (cb) cb();
+      return;
+    }
+    banner.innerHTML =
+      '<div class="arena-banner-inner">' +
+        '<div class="arena-banner-title">' + escapeHtml(title) + '</div>' +
+        (sub ? '<div class="arena-banner-sub">' + escapeHtml(sub) + '</div>' : '') +
+      '</div>';
+    banner.classList.remove('hidden');
+
+    animRuntime.timerId = setTimeout(function () {
+      banner.classList.add('hidden');
+      if (animRuntime.active && cb) cb();
+    }, durationMs);
+  }
+
+  function startCurrentWave() {
+    if (!animRuntime.active) return;
+    if (animRuntime.waveIdx >= animRuntime.waves.length) {
+      finishBattleAnimation();
+      return;
+    }
+
+    const wave = animRuntime.waves[animRuntime.waveIdx];
+    const totalWaves = animRuntime.waves.length;
+    animRuntime.eventIdx = 0;
+
+    const titleEl = document.getElementById('anim-title');
+    const subEl = document.getElementById('anim-subtitle');
+    const atkNameEl = document.getElementById('anim-atk-name');
+    const defNameEl = document.getElementById('anim-def-name');
+    const waveBar = document.getElementById('anim-wave-bar');
+    const waveLabel = document.getElementById('anim-wave-label');
+    const waveFill = document.getElementById('anim-wave-fill');
+    const turnBadge = document.getElementById('anim-turn-badge');
+    const tickerEl = document.getElementById('anim-ticker-text');
+
+    if (titleEl) titleEl.textContent = wave.title;
+    if (subEl) subEl.textContent = wave.subtitle;
+    if (atkNameEl) atkNameEl.textContent = wave.atkName;
+    if (defNameEl) defNameEl.textContent = wave.defName;
+    if (turnBadge) turnBadge.textContent = '턴 1';
+    if (tickerEl) tickerEl.textContent = '교전이 시작되었습니다!';
+
+    if (waveBar) {
+      if (totalWaves > 1) {
+        waveBar.classList.remove('hidden');
+        if (waveLabel) waveLabel.textContent = '연속 토벌 웨이브 ' + (animRuntime.waveIdx + 1) + ' / ' + totalWaves;
+        if (waveFill) waveFill.style.width = (((animRuntime.waveIdx) / totalWaves) * 100).toFixed(1) + '%';
+      } else {
+        waveBar.classList.add('hidden');
+      }
+    }
+
+    renderArenaSquads('atk', wave.result.initialSnapshot.atk, false, false);
+    renderArenaSquads('def', wave.result.initialSnapshot.def, wave.isMine, wave.isBoss);
+
+    const speed = animRuntime.stateRef && animRuntime.stateRef.settings ? animRuntime.stateRef.settings.battleAnimSpeed : 1;
+    animRuntime.timerId = setTimeout(stepAnimationEvent, Math.round(280 / speed));
+  }
+
+  function stepAnimationEvent() {
+    if (!animRuntime.active) return;
+    const wave = animRuntime.waves[animRuntime.waveIdx];
+    const events = wave.result.events || [];
+    const speed = animRuntime.stateRef && animRuntime.stateRef.settings ? animRuntime.stateRef.settings.battleAnimSpeed : 1;
+
+    if (animRuntime.eventIdx >= events.length) {
+      const waveFill = document.getElementById('anim-wave-fill');
+      if (waveFill && animRuntime.waves.length > 1) {
+        waveFill.style.width = (((animRuntime.waveIdx + 1) / animRuntime.waves.length) * 100).toFixed(1) + '%';
+      }
+
+      const hasNext = animRuntime.waveIdx + 1 < animRuntime.waves.length;
+      const bannerTitle = wave.result.won
+        ? (hasNext ? '⚔️ ' + wave.shortName + ' 돌파!' : '🏆 전투 승리!')
+        : '💀 전멸 — 전투 종료';
+      const supplyNote = wave.result.won && wave.supplyHealPct > 0
+        ? ' · 🩹 행군 보급술 +' + wave.supplyHealPct + '% 회복!'
+        : '';
+      const bannerSub = hasNext
+        ? '다음 웨이브 [' + animRuntime.waves[animRuntime.waveIdx + 1].shortName + '] 돌입!' + supplyNote
+        : '최종 전투 보고서로 이동합니다...' + supplyNote;
+
+      showArenaBanner(bannerTitle, bannerSub, Math.round((hasNext ? 620 : 680) / speed), function () {
+        animRuntime.waveIdx++;
+        startCurrentWave();
+      });
+      return;
+    }
+
+    const ev = events[animRuntime.eventIdx];
+    animRuntime.eventIdx++;
+
+    const actorSide = ev.side;
+    const targetSide = actorSide === 'atk' ? 'def' : 'atk';
+    const actorCard = document.getElementById('squad-' + actorSide + '-' + ev.actorUnit);
+    const targetCard = document.getElementById('squad-' + targetSide + '-' + ev.targetUnit);
+
+    triggerCssClass(actorCard, actorSide === 'atk' ? 'lunge-right' : 'lunge-left', 260);
+    spawnProjectile(actorSide, ev.actorUnit);
+
+    const tags = [];
+    if (ev.charge) tags.push({ label: '🐎 돌격!+' + (ev.chargeBonusPct || 0) + '%', cls: 'tag-charge' });
+    if (ev.counter) tags.push({ label: '상성+' + (ev.counterBonusPct || 30) + '%', cls: 'tag-counter' });
+    if (ev.double) tags.push({ label: '더블!', cls: 'tag-double' });
+    if (ev.crit) tags.push({ label: '치명타!', cls: 'tag-crit' });
+    if (ev.block) tags.push({ label: '블럭!', cls: 'tag-block' });
+
+    if (ev.evaded) {
+      triggerCssClass(targetCard, 'evade-dodge', 280);
+      spawnFloatPopup(targetSide, ev.targetUnit, '회피!', 'evade', [{ label: '회피!', cls: 'tag-evade' }]);
+    } else {
+      triggerCssClass(targetCard, ev.block ? 'block-flash' : 'hit-shake', 280);
+      updateSquadBar(targetSide, ev.targetUnit, ev.targetHpAfter, ev.targetMaxHp, ev.targetCountAfter);
+      spawnFloatPopup(
+        targetSide,
+        ev.targetUnit,
+        '-' + fmt(ev.damage),
+        ev.crit ? 'crit' : '',
+        tags
+      );
+    }
+
+    // 보병 방패 숙련: 블럭 시 반격 피해 연출
+    if (ev.retaliation > 0) {
+      triggerCssClass(actorCard, 'hit-shake', 280);
+      updateSquadBar(actorSide, ev.actorUnit, ev.actorHpAfter, ev.actorMaxHp, ev.actorCountAfter);
+      spawnFloatPopup(actorSide, ev.actorUnit, '-' + fmt(ev.retaliation), 'crit', [{ label: '🛡️ 반격!', cls: 'tag-retal' }]);
+    }
+
+    if (ev.lifesteal > 0) {
+      updateSquadBar(actorSide, ev.actorUnit, ev.actorHpAfter, ev.actorMaxHp, ev.actorCountAfter);
+      spawnFloatPopup(actorSide, ev.actorUnit, '+' + fmt(ev.lifesteal), 'heal', [{ label: '흡혈', cls: 'tag-heal' }]);
+    }
+
+    const turnBadge = document.getElementById('anim-turn-badge');
+    const tickerEl = document.getElementById('anim-ticker-text');
+    if (turnBadge) turnBadge.textContent = '턴 ' + ev.turn;
+    if (tickerEl) {
+      const aUnitName = PTE.Config.UNIT_TYPES[ev.actorUnit].name;
+      const tUnitName = PTE.Config.UNIT_TYPES[ev.targetUnit].name;
+      const sideLabel = actorSide === 'atk' ? '[아군]' : '[적군]';
+      tickerEl.textContent = ev.evaded
+        ? sideLabel + ' ' + aUnitName + '의 공격을 ' + tUnitName + '이(가) 회피했습니다!'
+        : sideLabel + ' ' + aUnitName + ' → ' + tUnitName + ' ' + fmt(ev.damage) + ' 피해!' +
+          (ev.charge ? ' [🐎 돌격!]' : '') +
+          (ev.retaliation > 0 ? ' [🛡️ 반격 -' + fmt(ev.retaliation) + '!]' : '') +
+          (ev.defReductionPct >= 15 ? ' (방어 -' + ev.defReductionPct + '%)' : '');
+    }
+
+    const baseDelay = events.length > 26 ? 190 : events.length > 14 ? 250 : 320;
+    const delay = Math.max(85, Math.round(baseDelay / speed));
+    animRuntime.timerId = setTimeout(stepAnimationEvent, delay);
+  }
+
+  function finishBattleAnimation() {
+    if (animRuntime.timerId) {
+      clearTimeout(animRuntime.timerId);
+      animRuntime.timerId = null;
+    }
+    animRuntime.active = false;
+    const modal = document.getElementById('battle-anim-modal');
+    const banner = document.getElementById('anim-banner');
+    if (banner) banner.classList.add('hidden');
+    if (modal) modal.classList.add('hidden');
+
+    const cb = animRuntime.onComplete;
+    animRuntime.onComplete = null;
+    if (cb) cb();
+  }
+
+  function playBattleAnimation(state, report, onComplete) {
+    if (animRuntime.timerId) {
+      clearTimeout(animRuntime.timerId);
+      animRuntime.timerId = null;
+    }
+
+    const waves = [];
+    if (report.kind === 'mine') {
+      report.stageResults.forEach(function (sr) {
+        waves.push({
+          title: '⛏️ 무한 광산 — ' + sr.stageCfg.name,
+          subtitle: sr.stageCfg.formationLabel + ' · 돌파 시 골드 +' + fmt(sr.stageCfg.firstClearGold),
+          shortName: sr.stageCfg.mineralName + ' ' + sr.stageCfg.stage + '단계',
+          atkName: report.attackerLabel || '아군',
+          defName: sr.stageCfg.name,
+          isMine: true,
+          isBoss: sr.stageCfg.isBoss,
+          supplyHealPct: sr.supplyHealPct || 0,
+          result: sr.result
+        });
+      });
+    } else if (report.kind === 'siege') {
+      waves.push({
+        title: '⚔️ 공성전 — [' + report.castleName + ']',
+        subtitle: '목표 거점 공략 · 수비: ' + report.prevOwnerName,
+        shortName: report.castleName,
+        atkName: report.attackerLabel || '아군',
+        defName: report.defenderLabel || report.prevOwnerName,
+        isMine: false,
+        isBoss: report.castleCfg && report.castleCfg.type === 'grand',
+        result: report.result
+      });
+    }
+
+    if (waves.length === 0 || !waves[0].result || !waves[0].result.initialSnapshot) {
+      if (onComplete) onComplete();
+      return;
+    }
+
+    animRuntime.active = true;
+    animRuntime.stateRef = state;
+    animRuntime.report = report;
+    animRuntime.onComplete = onComplete;
+    animRuntime.waves = waves;
+    animRuntime.waveIdx = 0;
+    animRuntime.eventIdx = 0;
+
+    updateAnimSpeedButton(state);
+    const modal = document.getElementById('battle-anim-modal');
+    if (modal) modal.classList.remove('hidden');
+
+    startCurrentWave();
+  }
+
+  function skipBattleAnimation() {
+    if (!animRuntime.active) return;
+    finishBattleAnimation();
+  }
+
+  // ========================
+  // 10. 최종 전투 리포트 모달
+  // ========================
+
+  function openBattleModal(report) {
+    const modal = document.getElementById('battle-modal');
+    const titleEl = document.getElementById('modal-title');
+    const bodyEl = document.getElementById('modal-body');
+    if (!modal || !report) return;
+
+    titleEl.textContent = report.title;
+
+    if (report.kind === 'mine') {
+      const rem = report.remainingTroops;
+      let stagesHtml = '';
+      report.stageResults.forEach(function (sr) {
+        const res = sr.result;
+        const h = res.highlights;
+        const logLines = res.log.map(function (t) {
+          return '<div><b class="text-gold">[T' + t.turn + ']</b> ' + escapeHtml(t.entries.join(' · ')) + '</div>';
+        }).join('');
+
+        stagesHtml +=
+          '<div class="battle-stage-row">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+              '<b>' + escapeHtml(sr.stageCfg.name) + ' <small class="text-sub">(' + sr.stageCfg.formationLabel + ')</small></b>' +
+              '<span class="badge ' + (res.won ? 'badge-emerald' : 'badge-crimson') + '">' + (res.won ? '돌파 성공' : '토벌 실패') + ' (' + res.turns + '턴)</span>' +
+            '</div>' +
+            '<div class="text-sub" style="font-size:12px;margin-top:4px;">' +
+              '아군 잔존: 보병 ' + res.attackerRemaining.infantry + ' / 기병 ' + res.attackerRemaining.cavalry + ' / 궁병 ' + res.attackerRemaining.archer +
+              ' · 상성 ' + h.atkCounters + '회 · 치명타 ' + h.atkCrits + '회 · 더블 ' + h.atkDoubles + '회 · 블럭 ' + h.atkBlocks + '회' +
+              (h.atkRetaliations ? ' · 반격 ' + h.atkRetaliations + '회' : '') +
+              (h.atkCharges ? ' · 돌격 ' + h.atkCharges + '회' : '') +
+              (sr.supplyHealPct > 0 ? ' · <b class="text-emerald">🩹 행군보급 +' + sr.supplyHealPct + '%</b>' : '') +
+            '</div>' +
+            (logLines ? '<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:11.5px;color:var(--gold);">전투 상세 로그 보기</summary><div class="battle-log-box">' + logLines + '</div></details>' : '') +
+          '</div>';
+      });
+
+      const activeRatesSummary = PTE.Config.MINERAL_ORDER
+        .filter(function (mId) { return (report.newMiningRates[mId] || 0) > 0; })
+        .map(function (mId) { return PTE.Config.MINERALS[mId].name + ' <b>+' + report.newMiningRates[mId] + '</b>'; })
+        .join(' · ') || '없음';
+
+      bodyEl.innerHTML =
+        '<div class="castle-info-grid" style="margin-top:0;">' +
+          '<div class="info-box"><div class="info-label">연속 돌파 단계</div><div class="info-value text-emerald">' + report.clearedCount + '개 단계 클리어</div></div>' +
+          '<div class="info-box"><div class="info-label">획득 골드 보상</div><div class="info-value text-gold">+' + fmt(report.totalGoldEarned) + ' 골드</div></div>' +
+          '<div class="info-box"><div class="info-label">종료 지점</div><div class="info-value">' + escapeHtml(report.stoppedAt || '최종 단계 완료!') + '</div></div>' +
+          '<div class="info-box"><div class="info-label">최종 잔존 병력</div><div class="info-value">보 ' + rem.infantry + ' / 기 ' + rem.cavalry + ' / 궁 ' + rem.archer + '</div></div>' +
+        '</div>' +
+        '<div class="info-box" style="margin-bottom:12px;font-size:12.5px;">' +
+          '⛏️ 갱신된 분당 자동 채굴량 — ' + activeRatesSummary +
+        '</div>' +
+        stagesHtml;
+    } else if (report.kind === 'siege') {
+      const res = report.result;
+      const h = res.highlights;
+      const logLines = res.log.map(function (t) {
+        return '<div><b class="text-gold">[T' + t.turn + ']</b> ' + escapeHtml(t.entries.join(' · ')) + '</div>';
+      }).join('');
+
+      const chalBanner = report.triggeredChallenger
+        ? '<div class="challenger-box" style="margin-bottom:10px;">🔥 <b>[제국에 도전한 자] 발동!</b> 직전 시즌 [제국의 황제]의 영토를 탈취해 지금부터 1시간 동안 해당 영토 세금이 <b>2배</b>로 징수됩니다!</div>'
+        : '';
+
+      const shieldNote = report.shieldHours > 0
+        ? '<div class="shield-box" style="margin-bottom:10px;">🛡️ <b>점령 보호막 활성화</b> — 지금부터 <b>' + report.shieldHours + '시간</b> 동안 외부 공격으로부터 보호됩니다.</div>'
+        : '';
+
+      bodyEl.innerHTML =
+        chalBanner +
+        shieldNote +
+        '<div class="castle-info-grid" style="margin-top:0;">' +
+          '<div class="info-box"><div class="info-label">전투 결과 (' + res.turns + '턴)</div><div class="info-value ' + (res.won ? 'text-emerald' : 'text-crimson') + '">' + (res.won ? '🏆 공성 승리 — 영토 점령!' : '💀 공성 패배 — 병력 후퇴') + '</div></div>' +
+          '<div class="info-box"><div class="info-label">약탈 골드 보상' + (report.plunderHours > 0 ? ' (전리품 약탈 ' + report.plunderHours + '시간 치)' : '') + '</div><div class="info-value text-gold">+' + fmt(report.lootGold) + ' 골드</div></div>' +
+          '<div class="info-box"><div class="info-label">아군 잔존 병력</div><div class="info-value">보 ' + res.attackerRemaining.infantry + ' / 기 ' + res.attackerRemaining.cavalry + ' / 궁 ' + res.attackerRemaining.archer + '</div></div>' +
+          '<div class="info-box"><div class="info-label">적 수비대 잔존</div><div class="info-value">보 ' + res.defenderRemaining.infantry + ' / 기 ' + res.defenderRemaining.cavalry + ' / 궁 ' + res.defenderRemaining.archer + '</div></div>' +
+        '</div>' +
+        '<div class="info-box" style="margin-bottom:10px;font-size:12px;color:var(--text-sub);">' +
+          '전투 하이라이트 — 상성 발동 <b>' + h.atkCounters + '회</b> · 치명타 <b>' + h.atkCrits + '회</b> · 더블공격 <b>' + h.atkDoubles + '회</b> · 블럭 <b>' + h.atkBlocks + '회</b> · 반격 <b>' + (h.atkRetaliations || 0) + '회</b> · 돌격 <b>' + (h.atkCharges || 0) + '회</b>' +
+        '</div>' +
+        '<div class="battle-log-box">' + (logLines || '전투 로그가 없습니다.') + '</div>';
+    }
+
+    modal.classList.remove('hidden');
+  }
+
+  function openSalvageConfirmModal(state, mode) {
+    const preview = PTE.Engine.previewBulkSalvage(state, mode);
+    if (preview.targetCount <= 0) {
+      showToast(
+        preview.mode === 'lower_tier'
+          ? '분해할 하위 티어 장비가 없습니다. (잠금 장비 제외)'
+          : '분해할 대상 장비가 없습니다. (잠금 및 보호 필터 장비 제외)',
+        true
+      );
+      return;
+    }
+    uiState.pendingSalvageMode = preview.mode;
+    const modal = document.getElementById('salvage-confirm-modal');
+    const titleEl = document.getElementById('salvage-confirm-title');
+    const bodyEl = document.getElementById('salvage-confirm-body');
+    if (!modal || !titleEl || !bodyEl) return;
+
+    const isLower = preview.mode === 'lower_tier';
+    titleEl.textContent = isLower ? '⬇️ 하위 티어 장비 일괄 분해 확인' : '♻️ 보호 외 장비 일괄 분해 확인';
+
+    let chipsHtml = '';
+    PTE.Config.MINERAL_ORDER.forEach(function (mId) {
+      const qty = preview.refundByMineral[mId] || 0;
+      if (qty > 0) {
+        const mc = PTE.Config.MINERALS[mId];
+        chipsHtml += '<span class="salvage-refund-chip" style="color:' + mc.color + '">' + mc.icon + ' ' + mc.name + ' +' + fmt(qty) + '개</span>';
+      }
+    });
+
+    const excludeNotes = [];
+    if (preview.lockedSkippedCount > 0) excludeNotes.push('🔒 잠금 장비 ' + preview.lockedSkippedCount + '개');
+    if (!isLower && preview.protectedSkippedCount > 0) excludeNotes.push('🛡️ 보호 필터 장비 ' + preview.protectedSkippedCount + '개');
+
+    bodyEl.innerHTML =
+      '<div class="info-box" style="margin-bottom:12px;">' +
+        '<div style="font-size:14px;font-weight:700;color:var(--text-main);">' +
+          (isLower
+            ? '현재 최고 해금 대장간([' + preview.highestForgeMineralName + '])보다 낮은 티어 장비 <b class="text-crimson">' + preview.targetCount + '개</b>를 일괄 분해합니다.'
+            : '잠금(🔒) 및 보호 필터 해당 장비를 제외한 <b class="text-crimson">' + preview.targetCount + '개</b>의 장비를 일괄 분해합니다.') +
+        '</div>' +
+        '<div class="text-sub" style="font-size:12px;margin-top:6px;">' +
+          (excludeNotes.length ? '안전 제외: ' + excludeNotes.join(' · ') + ' (분해 후 인벤토리 ' + preview.keptCount + '개 유지)' : '분해 후 인벤토리 ' + preview.keptCount + '개 유지') +
+        '</div>' +
+      '</div>' +
+      '<div class="info-box">' +
+        '<div class="info-label">예상 환급 광석 (분해 환급률 ' + preview.refundPct + '% 적용 · 총 +' + fmt(preview.totalRefundOre) + '개)</div>' +
+        '<div class="salvage-refund-chips">' + chipsHtml + '</div>' +
+      '</div>';
+
+    modal.classList.remove('hidden');
+  }
+
+  function closeSalvageConfirmModal() {
+    const modal = document.getElementById('salvage-confirm-modal');
+    if (modal) modal.classList.add('hidden');
+    uiState.pendingSalvageMode = null;
+  }
+
+  function renderOreSaleModalBody(state) {
+    const bodyEl = document.getElementById('ore-sale-body');
+    const titleEl = document.getElementById('ore-sale-title');
+    const player = PTE.Engine.getMyLord(state);
+    if (!bodyEl || !titleEl || !player) return;
+
+    const ov = PTE.Engine.getOreSaleOverview(state, player.id);
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    titleEl.textContent = '💰 하위 광물 금화 판매 (현재 대장간: ' + ov.highestForgeMineralName + ')';
+
+    let rowsHtml = '';
+    ov.rows.forEach(function (row) {
+      const mc = row.mineralCfg;
+      const priceText = typeof row.pricePerOre === 'number'
+        ? row.pricePerOre.toFixed(2) + ' G/개'
+        : '판매 불가';
+
+      let actionHtml = '';
+      if (!row.isSellable) {
+        actionHtml = '<span class="badge">🔒 ' + escapeHtml(row.lockReason) + '</span>';
+      } else {
+        const disabled = isOffseason || row.owned <= 0;
+        actionHtml =
+          '<div class="ore-sale-actions">' +
+            '<button type="button" class="btn btn-sm" data-action="sell-ore" data-mineral="' + row.mineralId + '" data-fraction="0.5" ' + (disabled ? 'disabled' : '') + '>' +
+              '50% 판매 (+' + fmt(row.halfGold) + 'G)' +
+            '</button>' +
+            '<button type="button" class="btn btn-gold btn-sm" data-action="sell-ore" data-mineral="' + row.mineralId + '" data-fraction="1" ' + (disabled ? 'disabled' : '') + '>' +
+              '전량 판매 (+' + fmt(row.allGold) + 'G)' +
+            '</button>' +
+          '</div>';
+      }
+
+      rowsHtml +=
+        '<tr class="ore-sale-row ' + (!row.isSellable ? 'locked' : '') + '">' +
+          '<td><b style="color:' + mc.color + '">' + mc.icon + ' ' + mc.name + '</b></td>' +
+          '<td><b>' + fmt(row.owned) + '개</b></td>' +
+          '<td class="text-sub">' + priceText + '</td>' +
+          '<td class="' + (row.allGold > 0 ? 'text-gold' : 'text-muted') + '"><b>' + (row.isSellable ? '+' + fmt(row.allGold) + ' G' : '—') + '</b></td>' +
+          '<td style="text-align:right;">' + actionHtml + '</td>' +
+        '</tr>';
+    });
+
+    bodyEl.innerHTML =
+      '<div class="ore-sale-top-bar">' +
+        '<div>' +
+          '<div style="font-size:13.5px;font-weight:700;">현재 최고 해금 대장간: <span class="text-gold">' + ov.highestForgeMineralName + '</span></div>' +
+          '<div class="text-sub" style="font-size:12px;margin-top:2px;">실수 방지를 위해 <b>' + ov.highestForgeMineralName + '보다 낮은 티어 광물</b>만 금화로 판매할 수 있습니다. (소형 성 시간당 세금의 약 10~15% 보조 수익)</div>' +
+        '</div>' +
+        '<button type="button" class="btn btn-emerald" data-action="sell-all-ores" ' + (isOffseason || ov.totalSellableGold <= 0 ? 'disabled' : '') + '>' +
+          '💰 판매 가능 하위 광물 일괄 판매 (+' + fmt(ov.totalSellableGold) + 'G)' +
+        '</button>' +
+      '</div>' +
+      '<div class="table-scroll-wrap">' +
+        '<table class="ore-sale-table">' +
+          '<thead><tr><th>광물</th><th>보유량</th><th>개당 단가</th><th>전량 예상 골드</th><th style="text-align:right;">판매</th></tr></thead>' +
+          '<tbody>' + rowsHtml + '</tbody>' +
+        '</table>' +
+      '</div>';
+  }
+
+  function openOreSaleModal(state) {
+    const modal = document.getElementById('ore-sale-modal');
+    if (!modal) return;
+    renderOreSaleModalBody(state);
+    modal.classList.remove('hidden');
+  }
+
+  function refreshOreSaleModal(state) {
+    const modal = document.getElementById('ore-sale-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderOreSaleModalBody(state);
+    }
+  }
+
+  function closeOreSaleModal() {
+    const modal = document.getElementById('ore-sale-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function openCraftBatchModal(state, batchReport) {
+    uiState.lastBatchReport = batchReport;
+    const modal = document.getElementById('craft-batch-modal');
+    if (!modal) return;
+    renderCraftBatchModalBody(state);
+    modal.classList.remove('hidden');
+  }
+
+  function renderCraftBatchModalBody(state) {
+    const report = uiState.lastBatchReport;
+    const titleEl = document.getElementById('craft-batch-title');
+    const bodyEl = document.getElementById('craft-batch-body');
+    const player = PTE.Engine.getMyLord(state);
+    if (!report || !titleEl || !bodyEl || !player) return;
+    const autoCfg = PTE.Engine.getAutoSalvageSettings(state);
+    const uCfg = PTE.Config.UNIT_TYPES[report.unitId];
+    const slotCfg = PTE.Config.EQUIP_SLOTS.find(function (s) { return s.id === report.slotId; });
+    const slotLabel = report.slotId === 'sub' ? uCfg.subSlotName : slotCfg.name;
+    const invIds = {};
+    (player.inventory || []).forEach(function (it) { invIds[it.id] = true; });
+    const eqItem = player.equipment[report.unitId][report.slotId];
+
+    titleEl.textContent = '🔥 ' + report.mineralName + ' ' + uCfg.name + ' ' + slotLabel + ' — ' + report.craftedCount + '회 연속 제작 결과';
+
+    const superiorCount = report.keptEntries.filter(function (e) { return e.evalInfo.isSuperior; }).length;
+    const protectedCount = report.keptEntries.filter(function (e) { return e.evalInfo.isProtected; }).length;
+
+    let keptHtml = '';
+    if (report.keptEntries.length === 0) {
+      keptHtml =
+        '<div class="info-box" style="margin-bottom:14px;text-align:center;color:var(--text-sub);padding:18px;">' +
+          '이번 ' + report.craftedCount + '회 연속 제작에서는 상위 장비나 보호 필터 해당 장비가 등장하지 않아 모두 자동 정리되었습니다.' +
+        '</div>';
+    } else {
+      let cards = '';
+      report.keptEntries.forEach(function (entry) {
+        const item = entry.item;
+        const liveEval = PTE.Engine.evaluateItemAgainstEquipped(player, item, autoCfg);
+        const isEquippedNow = eqItem && eqItem.id === item.id;
+        const isInInventory = !!invIds[item.id];
+        const cardCls = isEquippedNow
+          ? 'is-superior'
+          : (entry.evalInfo.isSuperior ? 'is-superior' : (entry.evalInfo.isProtected ? 'is-protected' : ''));
+
+        let tagHtml = '';
+        if (isEquippedNow) {
+          tagHtml = '<span class="badge badge-gold">✓ 장착 중</span>';
+        } else if (entry.evalInfo.isSuperior) {
+          tagHtml = '<span class="badge badge-emerald">▲ 상위 (+' + fmt(entry.evalInfo.baseScoreDiff) + ')</span>';
+        } else if (entry.evalInfo.isProtected) {
+          tagHtml = '<span class="badge badge-protected">🛡️ 보호됨</span>';
+        } else if (entry.evalInfo.isInferior) {
+          tagHtml = '<span class="badge badge-crimson">▼ 하위 (정리 OFF)</span>';
+        } else {
+          tagHtml = '<span class="badge">동급</span>';
+        }
+
+        const mwBadge = item.level > 100 ? ' <span class="badge badge-masterwork">✨명품</span>' : '';
+        const subsHtml = item.subOptions && item.subOptions.length
+          ? item.subOptions.map(function (o) { return '<div class="slot-sub-line">• ' + formatSubOption(o) + '</div>'; }).join('')
+          : '<div class="text-muted" style="font-size:11px;">부가옵션 없음</div>';
+        const reasonLine = entry.evalInfo.isProtected
+          ? '<div style="font-size:11px;color:#7dd3fc;margin-top:2px;">보호 사유: ' + escapeHtml(entry.evalInfo.protectionReasons.join(', ')) + '</div>'
+          : '';
+        const deltaText = liveEval.unitPowerDelta >= 0
+          ? '<span class="text-emerald">전투력 +' + fmt(liveEval.unitPowerDelta) + '</span>'
+          : '<span class="text-crimson">전투력 ' + fmt(liveEval.unitPowerDelta) + '</span>';
+
+        let btnRow = '';
+        if (isEquippedNow) {
+          btnRow = '<div class="text-gold" style="font-size:12px;font-weight:700;text-align:center;padding:4px 0;">현재 장착 중인 장비</div>';
+        } else if (isInInventory) {
+          btnRow =
+            '<div class="inventory-card-actions">' +
+              '<button type="button" class="btn btn-gold btn-sm" data-action="equip-inv-item" data-item-id="' + item.id + '" style="flex:1;">✓ 즉시 장착</button>' +
+              '<button type="button" class="btn btn-sm" data-action="salvage-inv-item" data-item-id="' + item.id + '" style="flex:1;">♻️ 분해</button>' +
+            '</div>';
+        } else {
+          btnRow = '<div class="text-muted" style="font-size:11.5px;text-align:center;padding:4px 0;">분해 완료됨</div>';
+        }
+
+        cards +=
+          '<div class="inventory-card ' + cardCls + '">' +
+            '<div>' +
+              '<div class="inventory-card-head">' +
+                '<div class="slot-item-name" style="color:' + mineralColor(item.mineral) + ';font-size:13px;">' +
+                  item.name + ' Lv.' + item.level + mwBadge +
+                '</div>' +
+                tagHtml +
+              '</div>' +
+              '<div class="slot-stat-line">' + formatMainStats(item.mainStats) + ' · <small>' + deltaText + '</small></div>' +
+              subsHtml +
+              reasonLine +
+            '</div>' +
+            btnRow +
+          '</div>';
+      });
+
+      keptHtml =
+        '<div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;">' +
+          '<b class="text-gold" style="font-size:13.5px;">✨ 상위 / 보호 보관 장비 (' + report.keptEntries.length + '개)</b>' +
+          '<span class="text-sub" style="font-size:12px;">상위 ' + superiorCount + '개 · 🛡️ 보호 보관 ' + protectedCount + '개</span>' +
+        '</div>' +
+        '<div class="batch-kept-grid">' + cards + '</div>';
+    }
+
+    bodyEl.innerHTML =
+      '<div class="batch-summary-bar">' +
+        '<div class="info-box"><div class="info-label">제작 횟수 / 소모 광석</div><div class="info-value">' + report.craftedCount + '회 <small class="text-sub">(' + fmt(report.oreSpent) + '개)</small></div></div>' +
+        '<div class="info-box"><div class="info-label">상위 / 보호 보관</div><div class="info-value text-emerald">' + report.keptEntries.length + '개 <small class="text-sub">(보호 ' + protectedCount + ')</small></div></div>' +
+        '<div class="info-box"><div class="info-label">자동 정리 / 광석 환급</div><div class="info-value text-gold">' + report.salvagedCount + '개 <small class="text-emerald">(+' + fmt(report.totalRefundOre) + '개)</small></div></div>' +
+      '</div>' +
+      keptHtml +
+      '<div class="batch-salvage-footer">' +
+        '<div>♻️ <b>자동 정리된 하위 장비</b>: <b class="text-gold">' + report.salvagedCount + '개</b>' +
+          (report.autoSalvageEnabled ? '' : ' <small class="text-sub">(자동 정리 OFF 상태)</small>') +
+        '</div>' +
+        '<div>⛏️ <b>총 환급 광석량</b>: <b class="text-emerald">' + report.mineralName + ' +' + fmt(report.totalRefundOre) + '개</b> <small class="text-sub">(분해 환급률 ' + report.refundPct + '%)</small></div>' +
+      '</div>';
+  }
+
+  function refreshCraftBatchModal(state) {
+    const modal = document.getElementById('craft-batch-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderCraftBatchModalBody(state);
+    }
+  }
+
+  function closeCraftBatchModal() {
+    const modal = document.getElementById('craft-batch-modal');
+    if (modal) modal.classList.add('hidden');
+    uiState.lastBatchReport = null;
+  }
+
+  function closeBattleModal() {
+    const modal = document.getElementById('battle-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  // ========================
+  // 8-3. 터치 친화 상세 정보 하단 시트 (성 정보 · 장비 상세 · 연구 상세)
+  // ========================
+
+  function openInfoSheet(title, bodyHtml) {
+    const modal = document.getElementById('info-sheet-modal');
+    const titleEl = document.getElementById('info-sheet-title');
+    const bodyEl = document.getElementById('info-sheet-body');
+    if (!modal || !titleEl || !bodyEl) return;
+    titleEl.textContent = title;
+    bodyEl.innerHTML = bodyHtml;
+    modal.classList.remove('hidden');
+  }
+
+  function closeInfoSheet() {
+    const modal = document.getElementById('info-sheet-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function openCastleInfoSheet(state, castleId) {
+    const cfg = PTE.Engine.getCastleConfig(castleId);
+    const rt = state.castles[castleId];
+    if (!cfg || !rt) return;
+
+    const name = PTE.Engine.getCastleName(state, castleId);
+    const owner = rt.ownerId ? state.lords[rt.ownerId] : null;
+    const isEmptyCap = cfg.type === 'capital' && !owner;
+    const typeInfo = PTE.Config.CASTLE_TYPES[cfg.type];
+    const player = PTE.Engine.getMyLord(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    const playerPower = player ? PTE.Engine.computeArmyPower(player, false) : 0;
+    const playerTroopsTotal = player ? PTE.Engine.getTotalTroops(player.troops) : 0;
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const isFinalDay = PTE.Engine.isFinalDayDoubleScore(state);
+    const chalRem = PTE.Engine.getChallengerBuffRemainingSec(state, castleId);
+    const shieldRem = PTE.Engine.getCastleShieldRemainingSec(state, castleId);
+    const effScoreHr = typeInfo.scorePerHour * (isFinalDay ? 2 : 1);
+    const displayTax = isEmptyCap ? 0 : (typeInfo.taxPerTick * (chalRem > 0 ? PTE.Config.SEASON_CONFIG.challengerTaxMultiplier : 1));
+    const taxUnitLabel = PTE.Config.TAX_TICK_SECONDS === 60 ? '/분' : '/' + PTE.Config.TAX_TICK_SECONDS + '초';
+
+    const ownerDisplay = isEmptyCap
+      ? '<span class="text-muted">🔒 빈 본성 (미입주 · 불가침)</span>'
+      : (owner
+        ? '<span class="lord-dot" style="background:' + owner.color + '"></span>' + escapeHtml(owner.name || '미설정')
+        : '<span class="text-sub">중립 수비대</span>');
+
+    let detailHtml =
+      '<div class="castle-info-grid" style="margin-top:0;">' +
+        '<div class="info-box"><div class="info-label">현재 점령 영주</div><div class="info-value">' + ownerDisplay + '</div></div>' +
+        '<div class="info-box"><div class="info-label">세금 / 패권 점수</div><div class="info-value text-gold">' + (isEmptyCap ? '미입주' : ('+' + displayTax + 'G' + taxUnitLabel + ' · ' + effScoreHr + '점/시')) + '</div></div>' +
+      '</div>';
+
+    if (chalRem > 0) {
+      detailHtml += '<div class="challenger-box">🔥🚩 <b>[제국에 도전한 자]</b> 세금 2배 적용 중 · 남은 시간 <b>' + fmtMinSec(chalRem) + '</b></div>';
+    }
+    if (shieldRem > 0) {
+      detailHtml += '<div class="shield-box">🛡️ <b>점령 보호막 발동 중</b> · 남은 시간 <b>' + fmtTime(shieldRem) + '</b></div>';
+    }
+
+    if (isEmptyCap) {
+      detailHtml += '<div class="info-box" style="margin-top:8px;">🔒 <b>빈 본성 (불가침 구역)</b> — 새로운 영주 입장을 기다리는 중이며, 절대 공격하거나 침범할 수 없습니다.</div>';
+    } else if (!typeInfo.captureable) {
+      detailHtml += '<div class="info-box" style="margin-top:8px;">🛡️ <b>본성은 절대 점령 불가</b>입니다.</div>';
+    } else {
+      const intel = PTE.Engine.getCastleScoutIntel(state, castleId, myUid);
+      const defSide = intel.defSide;
+      const defPower = PTE.Engine.computeSidePower(defSide);
+      let troopLine = '';
+      if (intel.mode === 'none') {
+        troopLine = '<div class="text-sub" style="font-size:12px;margin-top:6px;">🔭 정찰망 미구축 — 추정 총 병력 약 <b>' + PTE.Engine.getTotalTroops(defSide.troops) + '명</b></div>';
+      } else if (intel.mode === 'primary') {
+        const pCfg = PTE.Config.UNIT_TYPES[intel.primaryUnit];
+        troopLine = '<div class="text-gold" style="font-size:12.5px;margin-top:6px;">🔭 주력 병종: <b>' + pCfg.icon + ' ' + pCfg.name + '</b></div>';
+      } else if (intel.mode === 'approx') {
+        troopLine = '<div class="troop-mini-row"><div class="troop-chip">🛡️ ~' + intel.approxRatios.infantry + '%</div><div class="troop-chip">🐎 ~' + intel.approxRatios.cavalry + '%</div><div class="troop-chip">🏹 ~' + intel.approxRatios.archer + '%</div></div>';
+      } else {
+        troopLine = '<div class="troop-mini-row"><div class="troop-chip">🛡️ ' + defSide.troops.infantry + '명</div><div class="troop-chip">🐎 ' + defSide.troops.cavalry + '명</div><div class="troop-chip">🏹 ' + defSide.troops.archer + '명</div></div>';
+      }
+
+      detailHtml +=
+        '<div class="info-box" style="margin-top:8px;">' +
+          '<div class="info-label">수비군: ' + escapeHtml(defSide.name) + '</div>' +
+          '<div class="info-value">예상 전투력 <span class="text-crimson">' + fmt(defPower) + '</span>' + (player ? ' <small class="text-sub">(내 전투력 ' + fmt(playerPower) + ')</small>' : '') + '</div>' +
+          troopLine +
+        '</div>';
+
+      if (state.isSpectator || !player) {
+        detailHtml += '<button type="button" class="btn" disabled style="width:100%;margin-top:10px;">👁️ 관전 모드</button>';
+      } else if (isOffseason) {
+        detailHtml += '<button type="button" class="btn" disabled style="width:100%;margin-top:10px;">🌙 오프시즌 중</button>';
+      } else if (rt.ownerId === myUid) {
+        const curDefTotal = PTE.Engine.getTotalTroops(defSide.troops);
+        const tgtDefTotal = defSide.targetTroops ? PTE.Engine.getTotalTroops(defSide.targetTroops) : curDefTotal;
+        detailHtml +=
+          '<div class="info-box" style="margin-top:8px;font-size:12.5px;">✓ 아군 점령지 · 주둔 <b class="text-emerald">' + fmt(curDefTotal) + ' / ' + fmt(tgtDefTotal) + '명</b></div>' +
+          '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">🛡️ 수비 편성하기</button>';
+      } else if (shieldRem > 0) {
+        detailHtml += '<button type="button" class="btn" disabled style="width:100%;margin-top:10px;">🛡️ 보호막 종료 후 공격 가능</button>';
+      } else if (playerTroopsTotal <= 0) {
+        detailHtml += '<button type="button" class="btn btn-gold" data-nav-jump="barracks" data-close-sheet="true" style="width:100%;margin-top:10px;">병력 전멸 — 훈련소로 이동</button>';
+      } else {
+        detailHtml += '<button type="button" class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">⚔️ [' + escapeHtml(name) + '] 공성전 출정</button>';
+      }
+    }
+
+    openInfoSheet((isEmptyCap ? '🔒 ' : cfg.type === 'grand' ? '👑 ' : cfg.type === 'capital' ? '🏰 ' : '🏯 ') + name + ' (' + (isEmptyCap ? '빈 본성' : typeInfo.label) + ')', detailHtml);
+  }
+
+  function openEquipSlotInfoSheet(state, unitId, slotId) {
+    const player = PTE.Engine.getMyLord(state);
+    const uCfg = PTE.Config.UNIT_TYPES[unitId];
+    const sl = PTE.Config.EQUIP_SLOTS.find(function (s) { return s.id === slotId; });
+    if (!player || !uCfg || !sl) return;
+    const slotLabel = slotId === 'sub' ? uCfg.subSlotName : sl.name;
+    const equipped = player.equipment[unitId][slotId];
+    const roleDesc =
+      sl.category === 'attack' ? slotLabel + ': 해당 병종 전체의 기본 공격력을 증가시킵니다.' :
+      sl.category === 'defense' ? slotLabel + ': 해당 병종 전체의 기본 체력(HP)을 증가시킵니다.' :
+      unitId === 'cavalry' ? '마갑: 기병 방어력 증가 — 방어/(방어+공격×1.5) 공식으로 최대 60%(중갑 기마술 63%) 피해 감소.' :
+      unitId === 'infantry' ? '방패: 보병 블럭 확률(최대 50%, 방패 숙련 55%) 및 보조 체력 증가.' :
+      '화살통: 궁병 공격속도 및 보조 공격력 증가.';
+
+    let eqHtml = '<div class="info-box"><div class="text-muted">현재 장착된 장비가 없습니다.</div></div>';
+    if (equipped) {
+      const baseScore = PTE.Engine.computeItemBaseScore(equipped);
+      const subsHtml = equipped.subOptions && equipped.subOptions.length
+        ? equipped.subOptions.map(function (o) {
+            const def = PTE.Config.SUB_OPTIONS[o.key];
+            const capNote = def && def.cap ? ' (최대 상한 ' + def.cap + '%)' : '';
+            return '<div class="slot-sub-line" style="font-size:12.5px;">• ' + formatSubOption(o) + '<small class="text-muted">' + capNote + '</small></div>';
+          }).join('')
+        : '<div class="text-muted" style="font-size:12px;">부가옵션 없음</div>';
+      eqHtml =
+        '<div class="info-box">' +
+          '<div class="info-label">현재 장착 장비 (기본 전투력 점수 ' + fmt(baseScore) + ')</div>' +
+          '<div class="slot-item-name" style="color:' + mineralColor(equipped.mineral) + ';font-size:15px;">' + equipped.name + ' Lv.' + equipped.level + '</div>' +
+          '<div class="slot-stat-line" style="font-size:13.5px;margin:6px 0;">' + formatMainStats(equipped.mainStats) + '</div>' +
+          subsHtml +
+        '</div>';
+    }
+
+    openInfoSheet(
+      uCfg.icon + ' ' + uCfg.name + ' · ' + sl.icon + ' ' + slotLabel + ' 상세',
+      '<div class="info-box" style="margin-bottom:10px;font-size:12.5px;color:var(--text-sub);">' + roleDesc + '</div>' + eqHtml
+    );
+  }
+
+  function openResearchInfoSheet(state, researchId) {
+    const player = PTE.Engine.getMyLord(state);
+    const cfg = PTE.Config.RESEARCH_CONFIG[researchId];
+    if (!player || !cfg) return;
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const lv = player.research[researchId] || 0;
+    const isMax = lv >= cfg.maxLevel;
+    const curText = cfg.effectFormatter ? cfg.effectFormatter(lv) : ('+' + (lv * cfg.bonusPerLevel) + cfg.unit);
+    const nextText = isMax ? '최대 레벨 도달' : (cfg.effectFormatter ? cfg.effectFormatter(lv + 1) : ('+' + ((lv + 1) * cfg.bonusPerLevel) + cfg.unit));
+    const maxText = cfg.effectFormatter ? cfg.effectFormatter(cfg.maxLevel) : ('+' + (cfg.maxLevel * cfg.bonusPerLevel) + cfg.unit);
+    const cost = cfg.costAt(lv);
+
+    const bodyHtml =
+      '<div class="info-box" style="margin-bottom:10px;font-size:13px;">' + cfg.desc + '</div>' +
+      '<div class="info-box" style="margin-bottom:10px;">' +
+        '<div class="stat-row"><span>현재 레벨</span><b class="text-gold">Lv.' + lv + ' / ' + cfg.maxLevel + '</b></div>' +
+        '<div class="stat-row"><span>현재 적용 효과</span><b class="text-emerald">' + curText + '</b></div>' +
+        '<div class="stat-row"><span>다음 단계 효과</span><b class="text-gold">' + nextText + '</b></div>' +
+        '<div class="stat-row"><span>최대(Lv.' + cfg.maxLevel + ') 효과</span><b>' + maxText + '</b></div>' +
+      '</div>' +
+      (!isMax
+        ? '<button type="button" class="btn btn-gold" data-action="upgrade-research" data-research="' + researchId + '" data-close-sheet="true" style="width:100%;" ' + (player.gold < cost || isOffseason ? 'disabled' : '') + '>연구 진행 (' + fmt(cost) + ' 골드)</button>'
+        : '<div class="text-emerald" style="text-align:center;font-weight:700;">✓ 최대 단계 연구 완료</div>');
+
+    openInfoSheet(cfg.icon + ' ' + cfg.name + ' 상세 정보', bodyHtml);
+  }
+
+  function switchTab(tabId, state) {
+    uiState.activeTab = tabId;
+    document.querySelectorAll('.nav-tab').forEach(function (btn) {
+      const btnTab = btn.getAttribute('data-tab');
+      const isArmyMobileGroup = btn.getAttribute('data-mobile-group') === 'army' && isMobileViewport() && (tabId === 'barracks' || tabId === 'defense');
+      btn.classList.toggle('active', btnTab === tabId || isArmyMobileGroup);
+    });
+    document.querySelectorAll('.tab-view').forEach(function (sec) {
+      sec.classList.toggle('active', sec.id === 'view-' + tabId);
+    });
+    renderActiveTab(state);
+  }
+
+  function renderActiveTab(state) {
+    renderHud(state);
+    if (uiState.activeTab === 'map') renderMapTab(state);
+    else if (uiState.activeTab === 'barracks') renderBarracksTab(state);
+    else if (uiState.activeTab === 'defense') renderDefenseTab(state);
+    else if (uiState.activeTab === 'mine') renderMineTab(state);
+    else if (uiState.activeTab === 'forge') renderForgeTab(state);
+    else if (uiState.activeTab === 'research') renderResearchTab(state);
+    else if (uiState.activeTab === 'hof') renderHofTab(state);
+  }
+
+  PTE.UI = {
+    uiState: uiState,
+    showToast: showToast,
+    showLoading: showLoading,
+    hideLoading: hideLoading,
+    setAuthMode: setAuthMode,
+    openAuthModal: openAuthModal,
+    closeAuthModal: closeAuthModal,
+    showAuthError: showAuthError,
+    setAuthSubmitting: setAuthSubmitting,
+    openSetupModal: openSetupModal,
+    refreshSetupModal: refreshSetupModal,
+    selectSetupCapital: selectSetupCapital,
+    closeSetupModal: closeSetupModal,
+    showSetupError: showSetupError,
+    setSetupSubmitting: setSetupSubmitting,
+    openHostAdminModal: openHostAdminModal,
+    refreshHostAdminModal: refreshHostAdminModal,
+    closeHostAdminModal: closeHostAdminModal,
+    openSeasonEndModal: openSeasonEndModal,
+    closeSeasonEndModal: closeSeasonEndModal,
+    openTitleSelectModal: openTitleSelectModal,
+    selectTitleChoiceCard: selectTitleChoiceCard,
+    closeTitleSelectModal: closeTitleSelectModal,
+    renderHud: renderHud,
+    renderActiveTab: renderActiveTab,
+    switchTab: switchTab,
+    playBattleAnimation: playBattleAnimation,
+    skipBattleAnimation: skipBattleAnimation,
+    updateAnimSpeedButton: updateAnimSpeedButton,
+    openBattleModal: openBattleModal,
+    closeBattleModal: closeBattleModal,
+    openCraftBatchModal: openCraftBatchModal,
+    refreshCraftBatchModal: refreshCraftBatchModal,
+    closeCraftBatchModal: closeCraftBatchModal,
+    openSalvageConfirmModal: openSalvageConfirmModal,
+    closeSalvageConfirmModal: closeSalvageConfirmModal,
+    openOreSaleModal: openOreSaleModal,
+    refreshOreSaleModal: refreshOreSaleModal,
+    closeOreSaleModal: closeOreSaleModal,
+    isMobileViewport: isMobileViewport,
+    adjustMapZoom: adjustMapZoom,
+    resetMapZoom: resetMapZoom,
+    openInfoSheet: openInfoSheet,
+    closeInfoSheet: closeInfoSheet,
+    openCastleInfoSheet: openCastleInfoSheet,
+    openEquipSlotInfoSheet: openEquipSlotInfoSheet,
+    openResearchInfoSheet: openResearchInfoSheet,
+    getDefenseDraft: getDefenseDraft,
+    clearDefenseDraft: clearDefenseDraft,
+    clearAllDefenseDrafts: clearAllDefenseDrafts,
+    updateDefenseDraftUnit: updateDefenseDraftUnit,
+    applyDefensePreset: applyDefensePreset,
+    patchDefenseLiveMetrics: patchDefenseLiveMetrics,
+    renderDefenseTab: renderDefenseTab
+  };
+})(window);

@@ -1,0 +1,485 @@
+/**
+ * Protect the Empire - Multiplayer Game State & Firestore Data Models (v6)
+ * - Firebase Auth + Firestore 8인 실시간 멀티플레이 구조
+ * - AI 영주 제거: 8개 본성은 최초 모두 [빈 본성(불가침)] 상태로 시작
+ * - 시작 자원 [골드 1,500 G, 구리 광석 180개]
+ * - 타임스탬프 기반 오프라인/실시간 정산 (매초 서버 쓰기 없음)
+ */
+(function (global) {
+  'use strict';
+
+  const PTE = (global.PTE = global.PTE || {});
+  const STATE_VERSION = 6;
+  const LOCAL_PREFS_KEY = 'pte_mp_local_prefs_v6';
+
+  function normalizeBuffId(buffId) {
+    if (buffId === 'champion_mining' || buffId === 'champion_tax') return 'champion';
+    if (buffId && PTE.Config.TITLE_BUFF_OPTIONS[buffId]) return buffId;
+    return null;
+  }
+
+  function createEmptyOres(initialCopper) {
+    const ores = {};
+    PTE.Config.MINERAL_ORDER.forEach(function (mId) {
+      ores[mId] = mId === 'copper' ? (initialCopper || 0) : 0;
+    });
+    return ores;
+  }
+
+  function createEmptyMineCleared() {
+    const cleared = {};
+    PTE.Config.MINERAL_ORDER.forEach(function (mId) {
+      cleared[mId] = 0;
+    });
+    return cleared;
+  }
+
+  function createInitialForgeStages() {
+    const stages = {};
+    PTE.Config.MINERAL_ORDER.forEach(function (mId) {
+      stages[mId] = mId === 'copper' ? 1 : 0;
+    });
+    return stages;
+  }
+
+  function createEmptyResearch() {
+    const res = {};
+    PTE.Config.RESEARCH_ORDER.forEach(function (rId) {
+      res[rId] = 0;
+    });
+    return res;
+  }
+
+  function createDefaultAutoSalvage() {
+    const protectedSubOptions = {};
+    PTE.Config.SUB_OPTION_KEYS.forEach(function (k) {
+      protectedSubOptions[k] = false;
+    });
+    return {
+      enabled: true,
+      protectTwoSubOptions: true,
+      protectedSubOptions: protectedSubOptions
+    };
+  }
+
+  function normalizeAutoSalvage(raw) {
+    const def = createDefaultAutoSalvage();
+    if (!raw || typeof raw !== 'object') return def;
+    def.enabled = typeof raw.enabled === 'boolean' ? raw.enabled : true;
+    def.protectTwoSubOptions = typeof raw.protectTwoSubOptions === 'boolean' ? raw.protectTwoSubOptions : true;
+    if (raw.protectedSubOptions && typeof raw.protectedSubOptions === 'object') {
+      PTE.Config.SUB_OPTION_KEYS.forEach(function (k) {
+        if (typeof raw.protectedSubOptions[k] === 'boolean') {
+          def.protectedSubOptions[k] = raw.protectedSubOptions[k];
+        }
+      });
+    }
+    return def;
+  }
+
+  function normalizeSettings(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      showBattleAnim: typeof src.showBattleAnim === 'boolean' ? src.showBattleAnim : true,
+      battleAnimSpeed: src.battleAnimSpeed === 2 ? 2 : 1,
+      autoSalvage: normalizeAutoSalvage(src.autoSalvage)
+    };
+  }
+
+  function createEmptyEquipment() {
+    const eq = {};
+    PTE.Config.UNIT_ORDER.forEach(function (unitId) {
+      eq[unitId] = {};
+      PTE.Config.EQUIP_SLOTS.forEach(function (slot) {
+        eq[unitId][slot.id] = null;
+      });
+    });
+    return eq;
+  }
+
+  function createEmptyGarrison(syncSec) {
+    const t = typeof syncSec === 'number' ? syncSec : 0;
+    return {
+      target: { infantry: 0, cavalry: 0, archer: 0 },
+      current: { infantry: 0, cavalry: 0, archer: 0 },
+      currentExact: { infantry: 0, cavalry: 0, archer: 0 },
+      lastRecoveredAtSec: t
+    };
+  }
+
+  function sanitizeGarrisonTriplet(obj) {
+    const src = obj || {};
+    return {
+      infantry: Math.max(0, Math.round(Number(src.infantry) || 0)),
+      cavalry: Math.max(0, Math.round(Number(src.cavalry) || 0)),
+      archer: Math.max(0, Math.round(Number(src.archer) || 0))
+    };
+  }
+
+  function getCapitalSlotById(capitalId) {
+    return PTE.Config.CAPITAL_SLOTS.find(function (s) { return s.capitalId === capitalId; }) || PTE.Config.CAPITAL_SLOTS[0];
+  }
+
+  /**
+   * 신규/시즌 초기화 플레이어 문서 생성 (Firestore players/{uid})
+   */
+  function createInitialPlayerDoc(params) {
+    const p = params || {};
+    const nowMs = typeof p.nowMs === 'number' ? p.nowMs : Date.now();
+    const startMaxTroops = PTE.Config.BARRACKS_CONFIG.maxTroopsAt(1);
+    const ratio = p.formationRatio || { infantry: 34, cavalry: 33, archer: 33 };
+    const inf = Math.round((startMaxTroops * ratio.infantry) / 100);
+    const cav = Math.round((startMaxTroops * ratio.cavalry) / 100);
+    const arc = Math.max(0, startMaxTroops - inf - cav);
+    const sr = PTE.Config.START_RESOURCES;
+    const slot = getCapitalSlotById(p.capitalId);
+
+    return {
+      id: p.uid,
+      uid: p.uid,
+      username: p.username || '',
+      name: p.name || '',
+      kingdomName: p.kingdomName || '',
+      title: p.kingdomName || '신생 제국',
+      color: p.color || slot.color,
+      capitalId: p.capitalId || slot.capitalId,
+
+      // 시작 자원 [골드 1,500 G, 구리 광석 180개]
+      gold: sr.gold,
+      ores: createEmptyOres(sr.copperOre),
+
+      barracksLevel: 1,
+      dailyCharges: PTE.Config.BARRACKS_CONFIG.baseDailyCharges,
+      formationRatio: {
+        infantry: ratio.infantry,
+        cavalry: ratio.cavalry,
+        archer: ratio.archer
+      },
+      troops: {
+        infantry: inf,
+        cavalry: cav,
+        archer: arc
+      },
+
+      mineCleared: createEmptyMineCleared(),
+      forgeStages: createInitialForgeStages(),
+      equipment: createEmptyEquipment(),
+      inventory: [],
+      pendingCraft: null,
+      research: createEmptyResearch(),
+
+      territoryScoreBanked: 0,
+      earnedPrevTitles: Array.isArray(p.earnedPrevTitles) ? p.earnedPrevTitles.slice() : [],
+      activeTitleBuffId: normalizeBuffId(p.activeTitleBuffId),
+      preselectedTitleBuffId: normalizeBuffId(p.preselectedTitleBuffId),
+      pendingTitleChoices: p.pendingTitleChoices || null,
+      needsLoginTitleChoice: !!p.needsLoginTitleChoice,
+
+      lastResourceSyncMs: nowMs,
+      lastDailyGrantDayIndex: PTE.Config.getKstDayIndex(nowMs),
+      settings: normalizeSettings(p.settings),
+
+      stats: {
+        battlesWon: 0,
+        battlesLost: 0,
+        siegeWins: 0,
+        defenseWins: 0,
+        castlesCaptured: 0,
+        itemsCrafted: 0
+      },
+      createdAtMs: p.createdAtMs || nowMs,
+      updatedAtMs: nowMs
+    };
+  }
+
+  function normalizePlayerDoc(raw, myUid) {
+    if (!raw || !raw.uid && !raw.id) return null;
+    const uid = raw.uid || raw.id;
+    const nowMs = Date.now();
+    const base = createInitialPlayerDoc({
+      uid: uid,
+      username: raw.username || '',
+      name: raw.name || '',
+      kingdomName: raw.kingdomName || '',
+      capitalId: raw.capitalId || 'cap_0',
+      color: raw.color,
+      nowMs: typeof raw.lastResourceSyncMs === 'number' ? raw.lastResourceSyncMs : nowMs,
+      createdAtMs: raw.createdAtMs || nowMs,
+      settings: raw.settings
+    });
+
+    base.title = raw.kingdomName || raw.title || base.title;
+    base.gold = typeof raw.gold === 'number' && !isNaN(raw.gold) ? raw.gold : base.gold;
+    base.barracksLevel = typeof raw.barracksLevel === 'number' ? Math.max(1, raw.barracksLevel) : 1;
+    base.dailyCharges = typeof raw.dailyCharges === 'number' ? Math.max(0, raw.dailyCharges) : base.dailyCharges;
+    if (raw.formationRatio) {
+      base.formationRatio = {
+        infantry: Number(raw.formationRatio.infantry) || 0,
+        cavalry: Number(raw.formationRatio.cavalry) || 0,
+        archer: Number(raw.formationRatio.archer) || 0
+      };
+    }
+    if (raw.troops) {
+      base.troops = sanitizeGarrisonTriplet(raw.troops);
+    }
+
+    PTE.Config.MINERAL_ORDER.forEach(function (mId) {
+      if (raw.ores && typeof raw.ores[mId] === 'number' && !isNaN(raw.ores[mId])) {
+        base.ores[mId] = Math.max(0, raw.ores[mId]);
+      }
+      if (raw.mineCleared && typeof raw.mineCleared[mId] === 'number') {
+        base.mineCleared[mId] = Math.max(0, Math.min(20, Math.floor(raw.mineCleared[mId])));
+      }
+      if (raw.forgeStages && typeof raw.forgeStages[mId] === 'number') {
+        base.forgeStages[mId] = Math.max(0, Math.min(5, Math.floor(raw.forgeStages[mId])));
+      }
+    });
+
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      PTE.Config.EQUIP_SLOTS.forEach(function (sl) {
+        if (raw.equipment && raw.equipment[u] && raw.equipment[u][sl.id]) {
+          base.equipment[u][sl.id] = raw.equipment[u][sl.id];
+        }
+      });
+    });
+
+    base.inventory = Array.isArray(raw.inventory) ? raw.inventory.slice() : [];
+    base.pendingCraft = raw.pendingCraft || null;
+
+    PTE.Config.RESEARCH_ORDER.forEach(function (rId) {
+      const maxLv = PTE.Config.RESEARCH_CONFIG[rId].maxLevel;
+      if (raw.research && typeof raw.research[rId] === 'number') {
+        base.research[rId] = Math.max(0, Math.min(maxLv, Math.floor(raw.research[rId])));
+      }
+    });
+
+    base.territoryScoreBanked = typeof raw.territoryScoreBanked === 'number' && !isNaN(raw.territoryScoreBanked) ? raw.territoryScoreBanked : 0;
+    base.earnedPrevTitles = Array.isArray(raw.earnedPrevTitles) ? raw.earnedPrevTitles.slice() : [];
+    base.activeTitleBuffId = normalizeBuffId(raw.activeTitleBuffId);
+    base.preselectedTitleBuffId = normalizeBuffId(raw.preselectedTitleBuffId);
+    base.pendingTitleChoices = raw.pendingTitleChoices || null;
+    base.needsLoginTitleChoice = !!raw.needsLoginTitleChoice;
+    base.lastResourceSyncMs = typeof raw.lastResourceSyncMs === 'number' ? raw.lastResourceSyncMs : nowMs;
+    base.lastDailyGrantDayIndex = typeof raw.lastDailyGrantDayIndex === 'number'
+      ? raw.lastDailyGrantDayIndex
+      : PTE.Config.getKstDayIndex(base.lastResourceSyncMs);
+    base.settings = normalizeSettings(raw.settings);
+    base.stats = Object.assign(base.stats, raw.stats || {});
+    base.updatedAtMs = typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : nowMs;
+    base.isPlayer = !!(myUid && uid === myUid);
+
+    return base;
+  }
+
+  /**
+   * Firestore 저장용 순수 JSON 객체 직렬화 (undefined 및 런타임 전용 플래그 제거)
+   */
+  function serializePlayerForFirestore(lord) {
+    if (!lord) return null;
+    const copy = JSON.parse(JSON.stringify(lord));
+    delete copy.isPlayer;
+    copy.updatedAtMs = Date.now();
+    return copy;
+  }
+
+  /**
+   * 초기 28개 성 맵 생성 (8개 본성 모두 [빈 본성] 상태)
+   */
+  function createInitialCastles(startSyncSec) {
+    const syncSec = typeof startSyncSec === 'number' ? startSyncSec : 0;
+    const map = {};
+    PTE.Config.CASTLES_MAP.forEach(function (c) {
+      const isCap = c.type === 'capital';
+      map[c.id] = {
+        id: c.id,
+        ownerId: null,
+        isEmptyCapital: isCap,
+        customName: null,
+        lastCapturedAt: Math.floor(syncSec),
+        scoreSyncedAtSec: syncSec,
+        garrisonReadiness: 1.0,
+        garrison: createEmptyGarrison(syncSec),
+        shieldExpiresAtSec: 0,
+        challengerBuff: null
+      };
+    });
+    return map;
+  }
+
+  function normalizeCastlesMap(rawCastles, syncSec) {
+    const base = createInitialCastles(syncSec);
+    if (!rawCastles || typeof rawCastles !== 'object') return base;
+
+    PTE.Config.CASTLES_MAP.forEach(function (cfg) {
+      const src = rawCastles[cfg.id];
+      if (!src) return;
+      const dst = base[cfg.id];
+      dst.ownerId = src.ownerId || null;
+      dst.isEmptyCapital = cfg.type === 'capital' ? !dst.ownerId : false;
+      dst.customName = src.customName || null;
+      dst.lastCapturedAt = typeof src.lastCapturedAt === 'number' ? src.lastCapturedAt : 0;
+      dst.scoreSyncedAtSec = typeof src.scoreSyncedAtSec === 'number' ? src.scoreSyncedAtSec : 0;
+      dst.garrisonReadiness = typeof src.garrisonReadiness === 'number' ? src.garrisonReadiness : 1.0;
+      dst.shieldExpiresAtSec = typeof src.shieldExpiresAtSec === 'number' ? src.shieldExpiresAtSec : 0;
+      dst.challengerBuff = src.challengerBuff || null;
+
+      if (src.garrison && src.garrison.target && src.garrison.current) {
+        const tgt = sanitizeGarrisonTriplet(src.garrison.target);
+        const curExact = {
+          infantry: Math.min(tgt.infantry, Math.max(0, Number(src.garrison.currentExact && src.garrison.currentExact.infantry !== undefined ? src.garrison.currentExact.infantry : src.garrison.current.infantry) || 0)),
+          cavalry: Math.min(tgt.cavalry, Math.max(0, Number(src.garrison.currentExact && src.garrison.currentExact.cavalry !== undefined ? src.garrison.currentExact.cavalry : src.garrison.current.cavalry) || 0)),
+          archer: Math.min(tgt.archer, Math.max(0, Number(src.garrison.currentExact && src.garrison.currentExact.archer !== undefined ? src.garrison.currentExact.archer : src.garrison.current.archer) || 0))
+        };
+        dst.garrison = {
+          target: tgt,
+          currentExact: curExact,
+          current: {
+            infantry: Math.floor(curExact.infantry + 1e-6),
+            cavalry: Math.floor(curExact.cavalry + 1e-6),
+            archer: Math.floor(curExact.archer + 1e-6)
+          },
+          lastRecoveredAtSec: typeof src.garrison.lastRecoveredAtSec === 'number' ? src.garrison.lastRecoveredAtSec : (syncSec || 0)
+        };
+      }
+    });
+    return base;
+  }
+
+  /**
+   * 초기 meta/season 문서 생성
+   * - 기본 프리시즌(테스트 중) 모드로 시작해 일요일 22:00 이후에도 테스트가 막히지 않음
+   */
+  function createInitialSeasonMeta(hostUid, customNowMs, isPreseasonOpt) {
+    const nowMs = typeof customNowMs === 'number' ? customNowMs : Date.now();
+    const isPreseason = typeof isPreseasonOpt === 'boolean' ? isPreseasonOpt : true;
+    const weekInfo = PTE.Config.getKstWeekInfo(nowMs);
+
+    const startMs = isPreseason
+      ? (weekInfo.phase === 'active' ? weekInfo.seasonStartMs : nowMs)
+      : weekInfo.seasonStartMs;
+    const status = isPreseason ? 'active' : weekInfo.phase;
+
+    return {
+      seasonNumber: 1,
+      seasonName: '제1시즌: 깨어난 대륙',
+      isPreseason: isPreseason,
+      cheatPanelEnabled: false,
+      hostUid: hostUid || null,
+      weekIndex: weekInfo.weekIndex,
+      startMs: startMs,
+      endMs: weekInfo.seasonEndMs,
+      nextStartMs: weekInfo.nextStartMs,
+      status: status,
+      prevChampionId: null,
+      prevChampionName: null,
+      prevChampionKingdom: null,
+      pendingSettlement: null,
+      hallOfFame: [],
+      seasonResetNonce: 0,
+      updatedAtMs: nowMs
+    };
+  }
+
+  function loadLocalPrefs() {
+    try {
+      const raw = global.localStorage.getItem(LOCAL_PREFS_KEY);
+      if (raw) return normalizeSettings(JSON.parse(raw));
+    } catch (e) {
+      // ignore
+    }
+    return normalizeSettings({});
+  }
+
+  function saveLocalPrefs(settings) {
+    try {
+      global.localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(normalizeSettings(settings)));
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  /**
+   * 클라이언트 런타임 GameState 껍데기 생성
+   */
+  function createClientState(customNowMs) {
+    const nowMs = typeof customNowMs === 'number' ? customNowMs : Date.now();
+    const meta = createInitialSeasonMeta(null, nowMs, true);
+    const elapsedSec = Math.max(0, Math.floor((nowMs - meta.startMs) / 1000));
+
+    return {
+      version: STATE_VERSION,
+      authReady: false,
+      worldLoaded: false,
+      myUid: null,
+      myUsername: '',
+      isHost: false,
+      isSpectator: false,
+      playerProfile: {
+        uid: null,
+        username: '',
+        setupCompleted: false,
+        kingdomName: '',
+        playerName: '',
+        capitalId: null,
+        createdAt: null
+      },
+      settings: loadLocalPrefs(),
+      season: {
+        number: meta.seasonNumber,
+        name: meta.seasonName,
+        isPreseason: meta.isPreseason,
+        cheatPanelEnabled: meta.cheatPanelEnabled,
+        hostUid: meta.hostUid,
+        weekIndex: meta.weekIndex,
+        startMs: meta.startMs,
+        endMs: meta.endMs,
+        nextStartMs: meta.nextStartMs,
+        status: meta.status,
+        elapsedSeconds: elapsedSec,
+        durationSeconds: PTE.Config.SEASON_CONFIG.durationSeconds,
+        dayNumber: Math.min(7, Math.floor(elapsedSec / 86400) + 1),
+        prevChampionId: null,
+        prevChampionName: null,
+        prevChampionKingdom: null,
+        pendingSettlement: null,
+        pendingTitleChoices: null,
+        preselectedTitleBuffId: null,
+        needsLoginTitleChoice: false,
+        seasonResetNonce: 0
+      },
+      timeScale: 1,
+      taxTimer: 0,
+      lords: {}, // 실제 입장한 플레이어들만 저장 (빈 본성은 제외)
+      castles: createInitialCastles(elapsedSec),
+      hallOfFame: [],
+      pendingCraft: null,
+      chronicle: [],
+      lastReport: null
+    };
+  }
+
+  PTE.State = {
+    STATE_VERSION: STATE_VERSION,
+    normalizeBuffId: normalizeBuffId,
+    createEmptyOres: createEmptyOres,
+    createEmptyMineCleared: createEmptyMineCleared,
+    createInitialForgeStages: createInitialForgeStages,
+    createEmptyResearch: createEmptyResearch,
+    createDefaultAutoSalvage: createDefaultAutoSalvage,
+    normalizeAutoSalvage: normalizeAutoSalvage,
+    normalizeSettings: normalizeSettings,
+    createEmptyEquipment: createEmptyEquipment,
+    createEmptyGarrison: createEmptyGarrison,
+    sanitizeGarrisonTriplet: sanitizeGarrisonTriplet,
+    getCapitalSlotById: getCapitalSlotById,
+    createInitialPlayerDoc: createInitialPlayerDoc,
+    normalizePlayerDoc: normalizePlayerDoc,
+    serializePlayerForFirestore: serializePlayerForFirestore,
+    createInitialCastles: createInitialCastles,
+    normalizeCastlesMap: normalizeCastlesMap,
+    createInitialSeasonMeta: createInitialSeasonMeta,
+    createClientState: createClientState,
+    loadLocalPrefs: loadLocalPrefs,
+    saveLocalPrefs: saveLocalPrefs
+  };
+})(window);
