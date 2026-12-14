@@ -86,20 +86,52 @@
     };
   }
 
-  function createDefaultTutorial(isLegacy) {
+  function createDefaultTutorial(isLegacy, seasonContext) {
+    const ctx = seasonContext && typeof seasonContext === 'object' ? seasonContext : {};
     return {
       introSeen: !!isLegacy,
       guideHidden: false,
       claimedSteps: [],
       completedAll: false,
       garrisonSavedOnce: false,
-      isLegacyUser: !!isLegacy
+      isLegacyUser: !!isLegacy,
+      seasonNumber: typeof ctx.seasonNumber === 'number' && !isNaN(ctx.seasonNumber)
+        ? Math.max(1, Math.floor(ctx.seasonNumber))
+        : 1,
+      resetToken: typeof ctx.resetToken === 'number' && !isNaN(ctx.resetToken)
+        ? ctx.resetToken
+        : 0
     };
   }
 
-  function normalizeTutorial(raw) {
+  function createSeasonResetTutorial(prevTutorial, seasonNumber, resetToken) {
+    return {
+      introSeen: !!(prevTutorial && prevTutorial.introSeen),
+      guideHidden: false,
+      claimedSteps: [],
+      completedAll: false,
+      garrisonSavedOnce: false,
+      isLegacyUser: false,
+      seasonNumber: typeof seasonNumber === 'number' && !isNaN(seasonNumber)
+        ? Math.max(1, Math.floor(seasonNumber))
+        : 1,
+      resetToken: typeof resetToken === 'number' && !isNaN(resetToken)
+        ? resetToken
+        : 0
+    };
+  }
+
+  function normalizeTutorial(raw, fallbackContext) {
+    const fb = fallbackContext && typeof fallbackContext === 'object' ? fallbackContext : {};
+    const fbSeason = typeof fb.seasonNumber === 'number' && !isNaN(fb.seasonNumber)
+      ? Math.max(1, Math.floor(fb.seasonNumber))
+      : 1;
+    const fbToken = typeof fb.resetToken === 'number' && !isNaN(fb.resetToken)
+      ? fb.resetToken
+      : 0;
+
     if (!raw || typeof raw !== 'object') {
-      return createDefaultTutorial(true);
+      return createDefaultTutorial(true, { seasonNumber: fbSeason, resetToken: fbToken });
     }
     const maxStep = PTE.Config.GUIDE_MISSIONS ? PTE.Config.GUIDE_MISSIONS.length : 6;
     const uniqueClaimed = [];
@@ -112,13 +144,22 @@
       });
       uniqueClaimed.sort(function (a, b) { return a - b; });
     }
+    const seasonNumber = typeof raw.seasonNumber === 'number' && !isNaN(raw.seasonNumber)
+      ? Math.max(1, Math.floor(raw.seasonNumber))
+      : fbSeason;
+    const resetToken = typeof raw.resetToken === 'number' && !isNaN(raw.resetToken)
+      ? raw.resetToken
+      : fbToken;
+
     return {
       introSeen: typeof raw.introSeen === 'boolean' ? raw.introSeen : true,
       guideHidden: !!raw.guideHidden,
       claimedSteps: uniqueClaimed,
       completedAll: !!raw.completedAll || uniqueClaimed.length >= maxStep,
       garrisonSavedOnce: !!raw.garrisonSavedOnce,
-      isLegacyUser: !!raw.isLegacyUser
+      isLegacyUser: !!raw.isLegacyUser,
+      seasonNumber: seasonNumber,
+      resetToken: resetToken
     };
   }
 
@@ -213,8 +254,12 @@
 
       lastResourceSyncMs: nowMs,
       lastDailyGrantDayIndex: PTE.Config.getKstDayIndex(nowMs),
+      seasonNumber: typeof p.seasonNumber === 'number' && !isNaN(p.seasonNumber) ? Math.max(1, Math.floor(p.seasonNumber)) : 1,
+      seasonResetToken: typeof p.seasonResetToken === 'number' && !isNaN(p.seasonResetToken) ? p.seasonResetToken : 0,
       settings: normalizeSettings(p.settings),
-      tutorial: p.tutorial ? normalizeTutorial(p.tutorial) : createDefaultTutorial(false),
+      tutorial: p.tutorial
+        ? normalizeTutorial(p.tutorial, { seasonNumber: p.seasonNumber, resetToken: p.seasonResetToken })
+        : createDefaultTutorial(false, { seasonNumber: p.seasonNumber, resetToken: p.seasonResetToken }),
 
       stats: {
         battlesWon: 0,
@@ -300,8 +345,17 @@
     base.lastDailyGrantDayIndex = typeof raw.lastDailyGrantDayIndex === 'number'
       ? raw.lastDailyGrantDayIndex
       : PTE.Config.getKstDayIndex(base.lastResourceSyncMs);
+    base.seasonNumber = typeof raw.seasonNumber === 'number' && !isNaN(raw.seasonNumber)
+      ? Math.max(1, Math.floor(raw.seasonNumber))
+      : 1;
+    base.seasonResetToken = typeof raw.seasonResetToken === 'number' && !isNaN(raw.seasonResetToken)
+      ? raw.seasonResetToken
+      : 0;
     base.settings = normalizeSettings(raw.settings);
-    base.tutorial = normalizeTutorial(raw.tutorial);
+    base.tutorial = normalizeTutorial(raw.tutorial, {
+      seasonNumber: base.seasonNumber,
+      resetToken: base.seasonResetToken
+    });
     base.stats = Object.assign(base.stats, raw.stats || {});
     base.updatedAtMs = typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : nowMs;
     base.isPlayer = !!(myUid && uid === myUid);
@@ -418,6 +472,7 @@
       pendingSettlement: null,
       hallOfFame: [],
       seasonResetNonce: 0,
+      seasonResetToken: 0,
       updatedAtMs: nowMs
     };
   }
@@ -487,7 +542,8 @@
         pendingTitleChoices: null,
         preselectedTitleBuffId: null,
         needsLoginTitleChoice: false,
-        seasonResetNonce: 0
+        seasonResetNonce: 0,
+        seasonResetToken: 0
       },
       timeScale: 1,
       taxTimer: 0,
@@ -511,6 +567,7 @@
     normalizeAutoSalvage: normalizeAutoSalvage,
     normalizeSettings: normalizeSettings,
     createDefaultTutorial: createDefaultTutorial,
+    createSeasonResetTutorial: createSeasonResetTutorial,
     normalizeTutorial: normalizeTutorial,
     createEmptyEquipment: createEmptyEquipment,
     createEmptyGarrison: createEmptyGarrison,

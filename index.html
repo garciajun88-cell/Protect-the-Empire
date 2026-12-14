@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Noto+Serif+KR:wght@600;700;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=20261214_3" />
 </head>
 <body>
   <!-- 초기 연결 로딩 오버레이 -->
@@ -36,7 +36,7 @@
             <h1 class="brand-title" id="hud-brand-title">PROTECT THE EMPIRE</h1>
             <div class="brand-title-actions">
               <span class="season-timer-pill" id="hud-season-timer">제1시즌 · 연결 중</span>
-              <button type="button" class="btn-help-mini" id="btn-open-help-modal" data-ui-action="open-help-modal" title="10초 핵심 요약 & 6단계 초보자 가이드" aria-label="도움말 및 가이드">?</button>
+              <button type="button" class="btn-help-mini" id="btn-open-help-modal" data-ui-action="open-help-modal" title="10초 핵심 요약 & 6단계 시즌 개막 퀘스트" aria-label="도움말 및 시즌 개막 퀘스트">?</button>
             </div>
           </div>
           <div class="brand-sub" id="hud-season-info">8인 실시간 멀티플레이 · 대륙 동기화 중...</div>
@@ -133,7 +133,7 @@
     <!-- 오프시즌 안내 배너 (정규 시즌 일요일 22:00 ~ 월요일 08:00 KST) -->
     <div class="offseason-banner hidden" id="offseason-banner"></div>
 
-    <!-- 6단계 초보자 가이드 미션 1줄 배너 -->
+    <!-- 6단계 시즌 개막 퀘스트 1줄 배너 -->
     <div class="guide-mission-banner hidden" id="guide-mission-banner"></div>
 
     <!-- 메인 콘텐츠 뷰 -->
@@ -273,6 +273,18 @@
     </div>
   </div>
 
+  <!-- 방장 전용 시즌 수동 초기화 이중 확인 모달 -->
+  <div class="modal-backdrop hidden" id="host-reset-confirm-modal">
+    <div class="modal-card host-reset-confirm-card">
+      <div class="modal-header">
+        <h2 id="host-reset-confirm-title">⚠️ 시즌 수동 초기화 확인</h2>
+        <button type="button" class="modal-close" id="btn-close-host-reset-confirm">✕</button>
+      </div>
+      <div class="modal-body" id="host-reset-confirm-body"></div>
+      <div class="modal-footer" id="host-reset-confirm-footer" style="gap:10px;flex-wrap:wrap;"></div>
+    </div>
+  </div>
+
   <!-- 시즌 종료 정산 팝업 -->
   <div class="modal-backdrop hidden" id="season-end-modal">
     <div class="modal-card season-modal-card">
@@ -366,7 +378,7 @@
     </div>
   </div>
 
-  <!-- 초반 10초 요약 카드(3장) & 6단계 가이드 미션 도움말 모달 -->
+  <!-- 초반 10초 요약 카드(3장) & 6단계 시즌 개막 퀘스트 도움말 모달 -->
   <div class="modal-backdrop hidden" id="help-onboarding-modal">
     <div class="modal-card help-modal-card">
       <div class="modal-header">
@@ -454,11 +466,11 @@
   <div class="toast-container" id="toast-container"></div>
 
   <!-- 핵심 게임 스크립트 + Firebase ES Module -->
-  <script src="js/config.js"></script>
-  <script src="js/state.js"></script>
-  <script src="js/engine.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/main.js"></script>
-  <script type="module" src="js/firebase-mp.js"></script>
+  <script src="js/config.js?v=20261214_3"></script>
+  <script src="js/state.js?v=20261214_3"></script>
+  <script src="js/engine.js?v=20261214_3"></script>
+  <script src="js/ui.js?v=20261214_3"></script>
+  <script src="js/main.js?v=20261214_3"></script>
+  <script type="module" src="js/firebase-mp.js?v=20261214_3"></script>
 </body>
 </html>

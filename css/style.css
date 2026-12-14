@@ -64,6 +64,10 @@ button, a, input, select, label {
   touch-action: manipulation;
 }
 
+.hidden {
+  display: none !important;
+}
+
 .app-shell {
   max-width: 1440px;
   margin: 0 auto;
@@ -1346,10 +1350,20 @@ button, a, input, select, label {
   position: fixed;
   inset: 0;
   z-index: 500;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
   background: rgba(5, 7, 11, 0.78);
-  display: grid;
-  place-items: center;
+  display: flex;
+  justify-content: center;
+  align-items: center;
   padding: 16px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   backdrop-filter: blur(4px);
 }
 
@@ -1359,7 +1373,8 @@ button, a, input, select, label {
 
 .modal-card {
   width: min(760px, 100%);
-  max-height: 86vh;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   display: flex;
   flex-direction: column;
   background: linear-gradient(180deg, #1d2230 0%, #121620 100%);
@@ -1367,6 +1382,7 @@ button, a, input, select, label {
   border-radius: var(--radius-lg);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .modal-header {
@@ -1375,6 +1391,7 @@ button, a, input, select, label {
   align-items: center;
   padding: 14px 18px;
   border-bottom: 1px solid rgba(140, 110, 47, 0.35);
+  flex-shrink: 0;
 }
 
 .modal-header h2 {
@@ -1394,7 +1411,12 @@ button, a, input, select, label {
 
 .modal-body {
   padding: 16px 18px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .modal-footer {
@@ -1402,6 +1424,7 @@ button, a, input, select, label {
   border-top: 1px solid var(--border-iron);
   display: flex;
   justify-content: flex-end;
+  flex-shrink: 0;
 }
 
 .battle-stage-row {
@@ -1459,8 +1482,15 @@ button, a, input, select, label {
 .setup-modal-card {
   width: min(490px, 100%);
   padding: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   border: 1px solid var(--border-gold-bright);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), 0 0 36px rgba(232, 190, 89, 0.16);
+}
+
+#setup-full-notice {
+  padding: 18px 20px 22px;
 }
 
 .setup-banner {
@@ -2480,7 +2510,12 @@ button, a, input, select, label {
   width: 100%;
   overflow: auto;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   border-radius: 10px;
+  touch-action: pan-y;
+}
+
+.map-viewport.is-zoomed {
   touch-action: pan-x pan-y;
 }
 
@@ -2861,15 +2896,18 @@ button, a, input, select, label {
 
   /* 5) 터치 하단 시트 모달 */
   .bottom-sheet-backdrop {
-    align-items: end;
+    align-items: flex-end;
     padding: 0;
+    overflow: hidden;
   }
 
   .bottom-sheet-card {
     width: 100%;
-    max-height: 82vh;
+    max-height: 85vh;
+    max-height: 85dvh;
     border-radius: 18px 18px 0 0;
     border-bottom: none;
+    overflow: hidden;
     padding-bottom: env(safe-area-inset-bottom, 0px);
     animation: sheetSlideUp 0.2s ease;
   }
@@ -2878,6 +2916,7 @@ button, a, input, select, label {
     display: flex;
     justify-content: center;
     padding: 8px 0 2px;
+    flex-shrink: 0;
   }
 
   .sheet-handle-bar span {
@@ -2892,13 +2931,44 @@ button, a, input, select, label {
     to { transform: translateY(0); opacity: 1; }
   }
 
-  /* 6) 모바일 전투 애니메이션 & 일반 모달 최적화 */
-  .modal-backdrop {
-    padding: 10px;
+  /* 6) 모바일 전투 애니메이션 · 건국 화면 · 일반 모달 세로 스크롤 완전 복구 */
+  .modal-backdrop:not(.bottom-sheet-backdrop) {
+    align-items: flex-start;
+    padding: 16px 12px 96px;
   }
 
-  .modal-card {
-    max-height: 88vh;
+  .modal-backdrop:not(.bottom-sheet-backdrop) .modal-card {
+    max-height: none;
+    overflow: visible;
+    margin: 0 auto;
+  }
+
+  .modal-backdrop:not(.bottom-sheet-backdrop) .modal-body {
+    overflow-y: visible;
+  }
+
+  .setup-banner {
+    padding: 14px 14px 12px;
+  }
+
+  .setup-crest {
+    width: 42px;
+    height: 42px;
+    font-size: 20px;
+    margin-bottom: 6px;
+  }
+
+  .setup-banner h2 {
+    font-size: 17px;
+  }
+
+  .setup-form {
+    padding: 14px 14px 20px;
+    gap: 11px;
+  }
+
+  .auth-modal-card {
+    padding: 16px 14px 20px;
   }
 
   .modal-header {
@@ -2936,33 +3006,13 @@ button, a, input, select, label {
     padding: 7px 9px;
   }
 
-  /* 7) 모바일 밸런스 테스트 패널 — 작은 플로팅 버튼으로 접어두기 */
+  /* 7) 모바일 방장 테스트 치트: 하단 성 클릭 방해 방지를 위해 플로팅 바 숨김 (상단 [👑 방장 관리] 모달 내부로 통합) */
   .test-panel {
-    position: fixed;
-    top: auto;
-    right: 12px;
-    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
-    z-index: 450;
-    width: min(320px, calc(100vw - 24px));
+    display: none !important;
   }
 
-  .test-panel.collapsed {
-    width: auto;
-    border-radius: 999px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
-  }
-
-  .test-panel.collapsed .test-panel-toggle {
-    padding: 0 13px;
-    min-height: 44px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    gap: 6px;
-  }
-
-  .test-panel:not(.collapsed) .test-panel-body {
-    max-height: 55vh;
-    overflow-y: auto;
+  .map-viewport.is-zoomed {
+    max-height: 62dvh;
   }
 
   .toast-container {
@@ -3034,6 +3084,9 @@ button, a, input, select, label {
 .auth-modal-card {
   width: min(440px, 100%);
   padding: 24px 22px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 .auth-mode-tabs {
@@ -3241,6 +3294,135 @@ button, a, input, select, label {
   border-radius: var(--radius-md);
   padding: 14px;
   margin-bottom: 12px;
+}
+
+.host-reset-mode-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.host-reset-mode-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 20, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.host-reset-mode-card.mode-advance {
+  border-color: rgba(229, 184, 75, 0.45);
+}
+
+.host-reset-mode-card.mode-clean {
+  border-color: rgba(217, 76, 76, 0.48);
+}
+
+.host-reset-mode-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.35;
+}
+
+.host-reset-mode-desc {
+  font-size: 11.5px;
+  color: var(--text-sub);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.host-reset-confirm-card {
+  width: min(560px, 100%);
+  border-color: rgba(217, 76, 76, 0.65);
+}
+
+.host-reset-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.host-reset-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.host-reset-box.keep {
+  background: rgba(78, 196, 125, 0.08);
+  border: 1px solid rgba(78, 196, 125, 0.35);
+}
+
+.host-reset-box.wipe {
+  background: rgba(217, 76, 76, 0.09);
+  border: 1px solid rgba(217, 76, 76, 0.38);
+}
+
+.host-reset-box-title {
+  font-weight: 700;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+
+.host-reset-box ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.host-reset-box li {
+  margin-bottom: 3px;
+}
+
+.host-reset-option-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: rgba(24, 29, 41, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+  margin-top: 8px;
+}
+
+.host-reset-option-row input[type="checkbox"] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--gold);
+}
+
+.host-reset-ack-row {
+  border-color: rgba(217, 76, 76, 0.55);
+  background: rgba(217, 76, 76, 0.12);
+  color: #fecaca;
+  font-weight: 600;
+}
+
+.host-reset-final-alert {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: rgba(217, 76, 76, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  text-align: center;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 640px) {
+  .host-reset-mode-grid,
+  .host-reset-summary-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .host-player-list {
@@ -3905,4 +4087,35 @@ button, a, input, select, label {
     display: flex;
     justify-content: flex-end;
   }
+
+  /* 모바일 건국 화면 본성 선택 3×3 컴팩트 정렬 (자동 배정 + 본성 8곳 = 딱 3줄) */
+  .capital-select-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .capital-slot-btn {
+    padding: 6px 6px;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .capital-slot-head {
+    font-size: 11px;
+    gap: 3px;
+  }
+
+  .capital-slot-sub {
+    font-size: 10px;
+  }
+
+  .auth-modal-card {
+    padding: 16px 14px 20px;
+  }
+}
+
+.host-cheat-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(217, 178, 82, 0.32);
 }

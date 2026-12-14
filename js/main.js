@@ -16,6 +16,10 @@
   let actionInFlight = false;
   let seasonTxCooldownUntil = 0;
   let lastSeenResetNonce = null;
+  let lastSeenResetToken = null;
+  let lastSeenSeasonNumber = null;
+  let resetSyncInProgress = false;
+  let resetToastShownForToken = null;
   let lastShownSettlementSeason = null;
   let initialOfflineToastShown = false;
   let onboardingAutoOpenedForUid = null;
@@ -26,9 +30,17 @@
     PTE.UI.refreshOreSaleModal(gameState);
     PTE.UI.refreshCraftBatchModal(gameState);
     PTE.UI.refreshHostAdminModal(gameState);
+    PTE.UI.refreshHostResetConfirmModal(gameState);
     PTE.UI.refreshSetupModal(gameState);
     PTE.UI.refreshHelpModal(gameState);
     PTE.UI.refreshSalvageFilterModal(gameState);
+  }
+
+  function getExpectedSeasonMeta() {
+    return {
+      seasonNumber: (gameState && gameState.season && gameState.season.number) || 1,
+      seasonResetToken: (gameState && gameState.season && gameState.season.seasonResetToken) || 0
+    };
   }
 
   async function finalizeHelpModalClose() {
@@ -60,6 +72,7 @@
     PTE.UI.closeSalvageFilterModal();
     PTE.UI.closeOreSaleModal();
     PTE.UI.closeCraftBatchModal();
+    PTE.UI.closeHostResetConfirmModal();
     PTE.UI.closeInfoSheet();
     PTE.UI.clearGuideHighlight();
     PTE.UI.clearAllDefenseDrafts();
@@ -68,16 +81,66 @@
     PTE.UI.uiState.selectedCastleId = 'small_0';
   }
 
+  /**
+   * 시즌 초기화 / 새 시즌 개막 감지 시 로컬 옛날 상태로 서버를 덮어쓰지 않고
+   * 즉시 초기화된 최신 서버 상태를 다시 불러오는 안전 동기화 루틴
+   */
+  async function resyncWorldAfterSeasonReset(showStandardToast, customToastMsg) {
+    if (!gameState || !PTE.Firebase) return;
+    resetSyncInProgress = true;
+    closeTransientModalsOnReset();
+    try {
+      const fresh = await PTE.Firebase.fetchFreshWorldState();
+      if (fresh && fresh.ok) {
+        if (fresh.meta) {
+          lastSeenResetNonce = fresh.meta.seasonResetNonce || 0;
+          lastSeenResetToken = fresh.meta.seasonResetToken || 0;
+          lastSeenSeasonNumber = fresh.meta.seasonNumber || 1;
+          applyMetaSnapshot(fresh.meta, true);
+        }
+        if (fresh.map) {
+          applyMapSnapshot(fresh.map, true);
+        }
+        if (fresh.logs) {
+          applyLogsSnapshot(fresh.logs, true);
+        }
+        if (fresh.players) {
+          applyPlayersSnapshot(fresh.players, true);
+        }
+        renderAll();
+      }
+      const tokenKey = String(lastSeenSeasonNumber) + ':' + String(lastSeenResetToken) + ':' + String(lastSeenResetNonce);
+      if (customToastMsg) {
+        resetToastShownForToken = tokenKey;
+        PTE.UI.showToast(customToastMsg);
+      } else if (showStandardToast && resetToastShownForToken !== tokenKey) {
+        resetToastShownForToken = tokenKey;
+        PTE.UI.showToast('새 시즌이 시작되어 게임 상태가 초기화되었습니다.');
+      }
+    } finally {
+      resetSyncInProgress = false;
+    }
+  }
+
   // ========================
   // 1. Firestore 실시간 스냅샷 반영
   // ========================
 
-  function applyMetaSnapshot(meta) {
+  function applyMetaSnapshot(meta, skipResetTrigger) {
     if (!meta || !gameState) return;
     const nowMs = Date.now();
     const prevStatus = gameState.season.status;
+    const incomingSeasonNum = meta.seasonNumber || 1;
+    const incomingNonce = meta.seasonResetNonce || 0;
+    const incomingToken = meta.seasonResetToken || 0;
 
-    gameState.season.number = meta.seasonNumber || 1;
+    const resetDetected = !skipResetTrigger && (
+      (lastSeenResetToken !== null && incomingToken !== lastSeenResetToken) ||
+      (lastSeenResetNonce !== null && incomingNonce !== lastSeenResetNonce) ||
+      (lastSeenSeasonNumber !== null && incomingSeasonNum !== lastSeenSeasonNumber)
+    );
+
+    gameState.season.number = incomingSeasonNum;
     gameState.season.name = meta.seasonName || ('제' + gameState.season.number + '시즌: 깨어난 대륙');
     gameState.season.isPreseason = !!meta.isPreseason;
     gameState.season.cheatPanelEnabled = !!meta.cheatPanelEnabled;
@@ -91,19 +154,30 @@
     gameState.season.prevChampionName = meta.prevChampionName || null;
     gameState.season.prevChampionKingdom = meta.prevChampionKingdom || null;
     gameState.season.pendingSettlement = meta.pendingSettlement || null;
-    gameState.season.seasonResetNonce = meta.seasonResetNonce || 0;
+    gameState.season.seasonResetNonce = incomingNonce;
+    gameState.season.seasonResetToken = incomingToken;
+    gameState.season.durationSeconds = PTE.Engine.getSeasonDurationSec(gameState);
     gameState.season.elapsedSeconds = PTE.Engine.getSeasonElapsedSec(gameState, nowMs);
     gameState.season.dayNumber = Math.min(7, Math.floor(gameState.season.elapsedSeconds / 86400) + 1);
 
     gameState.hallOfFame = Array.isArray(meta.hallOfFame) ? meta.hallOfFame : [];
     gameState.isHost = !!(gameState.myUid && gameState.season.hostUid === gameState.myUid);
 
-    // 방장 시즌 초기화 또는 새 시즌 개막 감지
-    if (lastSeenResetNonce !== null && gameState.season.seasonResetNonce !== lastSeenResetNonce) {
-      closeTransientModalsOnReset();
-      PTE.UI.showToast('🌅 대륙이 제' + gameState.season.number + '시즌 상태로 새로 단장되었습니다!');
+    // 현재 로그인 유저의 시즌 개막 퀘스트도 새 seasonNumber/seasonResetToken에 맞춰 자동 동기화
+    const curMe = PTE.Engine.getMyLord(gameState);
+    if (curMe) {
+      PTE.Engine.syncTutorialForSeason(gameState, curMe);
     }
-    lastSeenResetNonce = gameState.season.seasonResetNonce;
+
+    lastSeenResetNonce = incomingNonce;
+    lastSeenResetToken = incomingToken;
+    lastSeenSeasonNumber = incomingSeasonNum;
+
+    // 방장 시즌 초기화 또는 새 시즌 개막 감지 시 옛날 로컬 상태 덮어쓰기 차단 + 최신 서버 상태 즉시 재조회
+    if (resetDetected) {
+      resyncWorldAfterSeasonReset(true);
+      return;
+    }
 
     // 오프시즌 정산 팝업 자동 표시 (최초 1회)
     if (
@@ -122,15 +196,17 @@
     if (gameState.worldLoaded) renderAll();
   }
 
-  function applyMapSnapshot(mapDoc) {
+  function applyMapSnapshot(mapDoc, fromFreshResync) {
     if (!gameState) return;
+    if (resetSyncInProgress && !fromFreshResync) return;
     const elapsedSec = PTE.Engine.getSeasonElapsedSec(gameState, Date.now());
     gameState.castles = PTE.State.normalizeCastlesMap(mapDoc && mapDoc.castles, elapsedSec);
     if (gameState.worldLoaded) renderAll();
   }
 
-  function applyLogsSnapshot(logsDoc) {
+  function applyLogsSnapshot(logsDoc, fromFreshResync) {
     if (!gameState) return;
+    if (resetSyncInProgress && !fromFreshResync) return;
     gameState.chronicle = logsDoc && Array.isArray(logsDoc.entries)
       ? logsDoc.entries.slice(0, 30)
       : [];
@@ -139,8 +215,10 @@
     }
   }
 
-  function applyPlayersSnapshot(playersMap) {
+  function applyPlayersSnapshot(playersMap, fromFreshResync) {
     if (!gameState) return;
+    if (resetSyncInProgress && !fromFreshResync) return;
+
     const myUid = gameState.myUid;
     const nowMs = Date.now();
     const nextLords = {};
@@ -148,6 +226,7 @@
     Object.keys(playersMap || {}).forEach(function (uid) {
       const norm = PTE.State.normalizePlayerDoc(playersMap[uid], myUid);
       if (norm && norm.capitalId) {
+        PTE.Engine.syncTutorialForSeason(gameState, norm);
         nextLords[uid] = norm;
       }
     });
@@ -241,13 +320,21 @@
   // ========================
 
   async function persistMyPlayer(optionalLogEntry) {
+    if (resetSyncInProgress) {
+      return { ok: false, code: 'SEASON_RESET_CONFLICT', msg: '새 시즌 초기화 동기화 중입니다.' };
+    }
     const uid = gameState.myUid;
     const me = PTE.Engine.getMyLord(gameState);
     if (!uid || !me) return { ok: false, msg: '플레이어 정보가 없습니다.' };
     me.pendingCraft = gameState.pendingCraft || null;
     me.settings = PTE.State.normalizeSettings(gameState.settings);
-    const saveRes = await PTE.Firebase.savePlayerState(uid, me, optionalLogEntry || null);
+    PTE.Engine.syncTutorialForSeason(gameState, me);
+    const saveRes = await PTE.Firebase.savePlayerState(uid, me, optionalLogEntry || null, getExpectedSeasonMeta());
     if (!saveRes.ok) {
+      if (saveRes.code === 'SEASON_RESET_CONFLICT') {
+        await resyncWorldAfterSeasonReset(true);
+        return saveRes;
+      }
       PTE.UI.showToast('저장 오류: ' + saveRes.msg, true);
     }
     return saveRes;
@@ -285,11 +372,42 @@
       return;
     }
 
-    // 0-3) 방장 관리 패널 내부 액션
+    // 0-3) 방장 관리 패널 및 시즌 수동 초기화 확인 모달 액션
     const hostActBtn = e.target.closest('[data-host-action]');
     if (hostActBtn) {
-      if (!gameState.isHost || actionInFlight) return;
+      if (!gameState.isHost) return;
       const hAct = hostActBtn.getAttribute('data-host-action');
+
+      // 모달 전환 UI 액션 (서버 통신 없음)
+      if (hAct === 'open-reset-advance') {
+        if (actionInFlight) return;
+        PTE.UI.openHostResetConfirmModal(gameState, 'advance');
+        return;
+      }
+      if (hAct === 'open-reset-clean') {
+        if (actionInFlight) return;
+        PTE.UI.openHostResetConfirmModal(gameState, 'clean');
+        return;
+      }
+      if (hAct === 'close-reset-confirm') {
+        if (PTE.UI.uiState.hostResetBusy) return;
+        PTE.UI.closeHostResetConfirmModal();
+        return;
+      }
+      if (hAct === 'next-reset-step') {
+        if (!PTE.UI.uiState.hostResetAck) return;
+        PTE.UI.uiState.hostResetStep = 2;
+        PTE.UI.refreshHostResetConfirmModal(gameState);
+        return;
+      }
+      if (hAct === 'prev-reset-step') {
+        if (PTE.UI.uiState.hostResetBusy) return;
+        PTE.UI.uiState.hostResetStep = 1;
+        PTE.UI.refreshHostResetConfirmModal(gameState);
+        return;
+      }
+
+      if (actionInFlight || resetSyncInProgress) return;
       actionInFlight = true;
       try {
         let hRes = null;
@@ -299,20 +417,32 @@
           hRes = await PTE.Firebase.hostToggleSeasonMode(gameState.myUid, false);
         } else if (hAct === 'toggle-cheat') {
           hRes = await PTE.Firebase.hostToggleCheatPanel(gameState.myUid, !gameState.season.cheatPanelEnabled);
-        } else if (hAct === 'reset-season-1') {
-          const ok1 = global.confirm(
-            '⚠️ [테스트 종료 및 시즌 1 깔끔 초기화]\n\n' +
-            '• 유지: 기존 가입 친구들의 계정 · 나라 이름 · 영주 이름 · 본성 위치\n' +
-            '• 초기화: 모든 자원(1,500G/구리 180) · 장비 · 광산 · 연구 · 중립 성 · 점수 · 명예의 전당\n' +
-            '• 전환: 테스트 치트 OFF · 정규 시즌 모드(KST 주간 스케줄) 적용\n\n' +
-            '정말 실행할까요?'
-          );
-          if (!ok1) return;
-          const ok2 = global.confirm('마지막 확인: 지금 모든 테스트 진행 데이터를 지우고 제1시즌 초기 상태로 리셋합니다.');
-          if (!ok2) return;
-          hRes = await PTE.Firebase.hostResetToSeasonOne(gameState.myUid);
-          if (hRes && hRes.ok) {
-            PTE.UI.closeHostAdminModal();
+        } else if (hAct === 'execute-season-reset') {
+          const resetMode = PTE.UI.uiState.hostResetMode || 'clean';
+          const resetOpts = {
+            switchToRegularMode: !!PTE.UI.uiState.hostResetSwitchRegular,
+            resetToSeasonOne: !!PTE.UI.uiState.hostResetToSeasonOne
+          };
+          PTE.UI.uiState.hostResetBusy = true;
+          PTE.UI.refreshHostResetConfirmModal(gameState);
+          resetSyncInProgress = true;
+          try {
+            hRes = await PTE.Firebase.hostManualSeasonReset(gameState.myUid, resetMode, resetOpts);
+            if (hRes && hRes.ok) {
+              PTE.UI.closeHostResetConfirmModal();
+              PTE.UI.closeHostAdminModal();
+              await resyncWorldAfterSeasonReset(false, hRes.msg);
+              hRes.msg = null;
+            } else {
+              resetSyncInProgress = false;
+              PTE.UI.uiState.hostResetBusy = false;
+              PTE.UI.refreshHostResetConfirmModal(gameState);
+            }
+          } catch (err) {
+            resetSyncInProgress = false;
+            PTE.UI.uiState.hostResetBusy = false;
+            PTE.UI.refreshHostResetConfirmModal(gameState);
+            throw err;
           }
         }
         if (hRes && hRes.msg) {
@@ -424,7 +554,7 @@
     // 4) 훈련소 편성 프리셋
     const presetBtn = e.target.closest('[data-preset]');
     if (presetBtn) {
-      if (gameState.isSpectator || actionInFlight) return;
+      if (gameState.isSpectator || actionInFlight || resetSyncInProgress) return;
       const parts = presetBtn.getAttribute('data-preset').split(',').map(Number);
       PTE.UI.uiState.draftRatio = null;
       settleMyNow();
@@ -442,7 +572,7 @@
     // 5) 방장 전용 치트 버튼
     const cheatBtn = e.target.closest('[data-cheat]');
     if (cheatBtn) {
-      if (!gameState.isHost || !gameState.season.cheatPanelEnabled || actionInFlight) return;
+      if (!gameState.isHost || !gameState.season.cheatPanelEnabled || actionInFlight || resetSyncInProgress) return;
       const type = cheatBtn.getAttribute('data-cheat');
       actionInFlight = true;
       try {
@@ -546,7 +676,7 @@
       PTE.UI.showToast('관전 모드에서는 게임 행동을 수행할 수 없습니다.', true);
       return;
     }
-    if (actionInFlight) return;
+    if (actionInFlight || resetSyncInProgress) return;
 
     // A) 공성전 (Firestore runTransaction — 상대 최신 스펙 + 경과 수비 병력 반영)
     if (action === 'attack-castle') {
@@ -554,8 +684,12 @@
       actionInFlight = true;
       PTE.UI.showToast('⚔️ 공성전 출정 중...');
       try {
-        const res = await PTE.Firebase.attackCastleTransaction(gameState.myUid, castleId);
+        const res = await PTE.Firebase.attackCastleTransaction(gameState.myUid, castleId, getExpectedSeasonMeta());
         if (!res.ok) {
+          if (res.code === 'SEASON_RESET_CONFLICT') {
+            await resyncWorldAfterSeasonReset(true);
+            return;
+          }
           PTE.UI.showToast(res.msg || '공성전을 진행할 수 없습니다.', true);
           return;
         }
@@ -575,9 +709,12 @@
       const draft = PTE.UI.getDefenseDraft(gameState, castleId);
       actionInFlight = true;
       try {
-        const res = await PTE.Firebase.saveCastleGarrisonTransaction(gameState.myUid, castleId, draft);
+        const res = await PTE.Firebase.saveCastleGarrisonTransaction(gameState.myUid, castleId, draft, getExpectedSeasonMeta());
         if (res.ok) {
           PTE.UI.clearDefenseDraft(castleId);
+        } else if (res.code === 'SEASON_RESET_CONFLICT') {
+          await resyncWorldAfterSeasonReset(true);
+          return;
         }
         if (res.msg) PTE.UI.showToast(res.msg, !res.ok);
         renderAll();
@@ -657,10 +794,10 @@
         res = PTE.Engine.claimGuideMissionReward(gameState, myUid, Number(actionEl.getAttribute('data-guide-step')));
       } else if (action === 'hide-guide-banner') {
         res = PTE.Engine.setGuideBannerHidden(gameState, myUid, true);
-        if (res.ok) res.msg = '가이드 배너를 숨겼습니다. 상단 [?] 버튼에서 언제든 다시 열 수 있습니다.';
+        if (res.ok) res.msg = '시즌 개막 퀘스트 배너를 숨겼습니다. 상단 [?] 버튼에서 언제든 다시 열 수 있습니다.';
       } else if (action === 'show-guide-banner') {
         res = PTE.Engine.setGuideBannerHidden(gameState, myUid, false);
-        if (res.ok) res.msg = '📌 상단 초보자 가이드 배너를 다시 표시했습니다.';
+        if (res.ok) res.msg = '📌 상단 시즌 개막 퀘스트 배너를 다시 표시했습니다.';
       } else if (action === 'equip-inv-item') {
         res = PTE.Engine.equipInventoryItem(gameState, actionEl.getAttribute('data-item-id'));
       } else if (action === 'salvage-inv-item') {
@@ -693,6 +830,22 @@
 
   async function handleChangeEvents(e) {
     if (!gameState || !gameState.worldLoaded) return;
+
+    const hostResetOpt = e.target.closest('[data-host-reset-opt]');
+    if (hostResetOpt && gameState.isHost) {
+      const opt = hostResetOpt.getAttribute('data-host-reset-opt');
+      if (opt === 'ack') {
+        PTE.UI.uiState.hostResetAck = !!hostResetOpt.checked;
+      } else if (opt === 'switch-regular') {
+        PTE.UI.uiState.hostResetSwitchRegular = !!hostResetOpt.checked;
+      } else if (opt === 'reset-season-1') {
+        PTE.UI.uiState.hostResetToSeasonOne = !!hostResetOpt.checked;
+      }
+      PTE.UI.refreshHostResetConfirmModal(gameState);
+      return;
+    }
+
+    if (resetSyncInProgress) return;
 
     const animToggle = e.target.closest('[data-toggle-anim]');
     if (animToggle) {
@@ -891,6 +1044,22 @@
       });
     }
 
+    // 방장 전용 시즌 수동 초기화 이중 확인 모달 닫기
+    const closeHostResetBtn = document.getElementById('btn-close-host-reset-confirm');
+    const hostResetBackdrop = document.getElementById('host-reset-confirm-modal');
+    if (closeHostResetBtn) {
+      closeHostResetBtn.addEventListener('click', function () {
+        if (!PTE.UI.uiState.hostResetBusy) PTE.UI.closeHostResetConfirmModal();
+      });
+    }
+    if (hostResetBackdrop) {
+      hostResetBackdrop.addEventListener('click', function (ev) {
+        if (ev.target === hostResetBackdrop && !PTE.UI.uiState.hostResetBusy) {
+          PTE.UI.closeHostResetConfirmModal();
+        }
+      });
+    }
+
     // 터치 친화 상세 정보 하단 시트 모달 닫기
     const closeInfoSheetBtn = document.getElementById('btn-close-info-sheet');
     const confirmInfoSheetBtn = document.getElementById('btn-confirm-info-sheet');
@@ -946,7 +1115,7 @@
     }
     if (execSalvageConfirmBtn) {
       execSalvageConfirmBtn.addEventListener('click', async function () {
-        if (actionInFlight) return;
+        if (actionInFlight || resetSyncInProgress) return;
         actionInFlight = true;
         try {
           settleMyNow();
@@ -1006,7 +1175,7 @@
     if (confirmTitleBtn) {
       confirmTitleBtn.addEventListener('click', async function () {
         const chosenId = PTE.UI.uiState.selectedTitleBuffId;
-        if (!chosenId || actionInFlight) return;
+        if (!chosenId || actionInFlight || resetSyncInProgress) return;
         actionInFlight = true;
         try {
           let res = null;
@@ -1082,7 +1251,7 @@
     lastTickMs = Date.now();
 
     global.setInterval(function () {
-      if (!gameState || !gameState.worldLoaded) return;
+      if (!gameState || !gameState.worldLoaded || resetSyncInProgress) return;
       const now = Date.now();
       const realDelta = Math.min(2.0, (now - lastTickMs) / 1000);
       lastTickMs = now;
@@ -1124,6 +1293,10 @@
 
   async function handleAuthUserChange(user) {
     lastSeenResetNonce = null;
+    lastSeenResetToken = null;
+    lastSeenSeasonNumber = null;
+    resetSyncInProgress = false;
+    resetToastShownForToken = null;
     lastShownSettlementSeason = null;
     initialOfflineToastShown = false;
     onboardingAutoOpenedForUid = null;
@@ -1136,6 +1309,7 @@
       PTE.UI.hideLoading();
       PTE.UI.closeSetupModal();
       PTE.UI.closeHostAdminModal();
+      PTE.UI.closeHostResetConfirmModal();
       renderAll();
       PTE.UI.openAuthModal('login');
       return;

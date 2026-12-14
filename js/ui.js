@@ -28,7 +28,13 @@
     lastCraftFlashAt: 0,
     lastCraftFlashId: null,
     lastAutoSalvageNotice: null,
-    guideHighlightTimer: null
+    guideHighlightTimer: null,
+    hostResetMode: null,
+    hostResetStep: 1,
+    hostResetAck: false,
+    hostResetSwitchRegular: false,
+    hostResetToSeasonOne: false,
+    hostResetBusy: false
   };
 
   function isMobileViewport() {
@@ -37,7 +43,7 @@
 
   function getEffectiveMapZoom() {
     if (typeof uiState.mapZoom === 'number') return uiState.mapZoom;
-    return isMobileViewport() ? 1.55 : 1.0;
+    return 1.0; // 모바일/PC 모두 최초 진입 시 28개 성 전체가 화면 폭에 딱 맞게 표시(fit-to-width)
   }
 
   function adjustMapZoom(delta) {
@@ -46,7 +52,7 @@
   }
 
   function resetMapZoom() {
-    uiState.mapZoom = isMobileViewport() ? 1.55 : 1.0;
+    uiState.mapZoom = 1.0;
   }
 
   function buildMobileArmySubtabsHtml(activeId) {
@@ -287,8 +293,11 @@
     if (pInput && !pInput.value) pInput.value = '';
     uiState.selectedSetupCapitalId = 'auto';
     if (state) renderSetupCapitalGrid(state);
-    if (modal) modal.classList.remove('hidden');
-    if (kInput && PTE.Engine.getEmptyCapitals(state).length > 0) {
+    if (modal) {
+      modal.classList.remove('hidden');
+      modal.scrollTop = 0;
+    }
+    if (kInput && !isMobileViewport() && PTE.Engine.getEmptyCapitals(state).length > 0) {
       setTimeout(function () { kInput.focus(); }, 60);
     }
   }
@@ -363,27 +372,63 @@
 
       '<div class="host-section">' +
         '<div class="host-section-title">' +
-          '<span>🧪 테스트용 치트 패널 (방장 화면 전용)</span>' +
+          '<span>🧪 테스트용 치트 도구 (방장 전용)</span>' +
           '<span class="badge ' + (cheatOn ? 'badge-emerald' : '') + '">' + (cheatOn ? 'ON' : 'OFF') + '</span>' +
         '</div>' +
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">' +
-          '<span class="text-sub" style="font-size:12px;">일반 친구들에게는 절대 보이지 않으며, 켰을 때만 방장 화면 우측 상단에 테스트 치트 패널이 표시됩니다.</span>' +
+          '<span class="text-sub" style="font-size:12px;">비방장 일반 유저에게는 절대 노출되지 않습니다. 켜면 모바일에서는 이 메뉴 안에서(PC에서는 우측 상단 패널에서도) 테스트 치트를 사용할 수 있습니다.</span>' +
           '<button type="button" class="btn ' + (cheatOn ? 'btn-crimson' : 'btn-gold') + ' btn-sm" data-host-action="toggle-cheat">' +
-            (cheatOn ? '🔒 테스트 치트 패널 끄기' : '🧪 테스트 치트 패널 켜기') +
+            (cheatOn ? '🔒 테스트 치트 끄기' : '🧪 테스트 치트 켜기') +
           '</button>' +
         '</div>' +
+        (cheatOn
+          ? '<div class="host-cheat-box">' +
+              '<div class="test-btn-grid">' +
+                '<button type="button" class="btn btn-test" data-cheat="gold_10k">💰 골드 +10,000</button>' +
+                '<button type="button" class="btn btn-test" data-cheat="gold_100k">💰 골드 +100,000</button>' +
+                '<button type="button" class="btn btn-test" data-cheat="ores_500">⛏️ 광석 8종 +500</button>' +
+                '<button type="button" class="btn btn-test" data-cheat="ores_5000">⛏️ 광석 8종 +5,000</button>' +
+                '<button type="button" class="btn btn-test" data-cheat="charges">🎺 충전권 최대 회복</button>' +
+                '<button type="button" class="btn btn-test" data-cheat="clear_shields">🛡️ 모든 성 보호막 해제</button>' +
+              '</div>' +
+              '<div class="test-section-label">⏳ 멀티플레이 시즌 테스트</div>' +
+              '<div class="test-btn-stack">' +
+                '<button type="button" class="btn btn-test" data-cheat="test_score">🏆 내 점수 +5,000 (랭킹 테스트)</button>' +
+                '<button type="button" class="btn btn-test btn-test-gold" data-cheat="force_settle">🌙 현재 시즌 즉시 정산 (테스트)</button>' +
+                '<button type="button" class="btn btn-test btn-test-emerald" data-cheat="force_launch">🌅 다음 시즌 즉시 개막 (테스트)</button>' +
+              '</div>' +
+            '</div>'
+          : '') +
       '</div>' +
 
       '<div class="host-danger-box">' +
         '<div class="host-section-title" style="color:#fca5a5;">' +
-          '<span>🧹 테스트 종료 및 제1시즌 깔끔 초기화</span>' +
-          '<span class="badge badge-crimson">시즌 1 정식 개막 대비</span>' +
+          '<span>🔄 시즌 수동 초기화 (방장 전용)</span>' +
+          '<span class="badge badge-crimson">현재 제' + (state.season.number || 1) + '시즌 · 즉시 실행</span>' +
         '</div>' +
-        '<p class="text-sub" style="margin:0 0 10px;font-size:12px;">' +
-          '• <b>유지되는 항목</b>: 이미 가입해 본성 자리를 잡은 친구들의 <b>계정 · 나라 이름 · 영주 이름 · 본성 위치</b><br/>' +
-          '• <b>초기화되는 항목</b>: 모든 자원(1,500G/구리 180개 리셋) · 장비 · 광산 · 연구 · 중립 성 점령 상태 · 점수 · 칭호 · 명예의 전당<br/>' +
-          '• 실행 시 치트 패널이 자동 OFF되고 <b>정규 시즌 모드</b>로 전환됩니다. (일 22:00~월 08:00에 실행하면 월 08:00 제1시즌 자동 개막 대기 상태 진입)</p>' +
-        '<button type="button" class="btn btn-crimson" data-host-action="reset-season-1" style="width:100%;">⚔️ 테스트 종료 및 제1시즌 깔끔 초기화 실행</button>' +
+        '<p class="text-sub" style="margin:0;font-size:12px;">' +
+          '방장이 원할 때 언제든 시즌 전체를 일괄 초기화할 수 있습니다. <b>모든 플레이어 계정·나라/영주명·본성 자리·3장 요약 확인 여부</b>는 안전하게 유지되며, <b>6단계 시즌 개막 퀘스트</b>도 함께 초기화되어 새 시즌 보상을 다시 수령할 수 있습니다.' +
+        '</p>' +
+        '<div class="host-reset-mode-grid">' +
+          '<div class="host-reset-mode-card mode-advance">' +
+            '<div>' +
+              '<div class="host-reset-mode-title text-gold">🏆 현재 시즌 마감 → 다음 시즌(+1) 즉시 개막</div>' +
+              '<p class="host-reset-mode-desc" style="margin-top:4px;">' +
+                '현재 랭킹 1위를 <b>명예의 전당</b>과 직전 시즌 <b>[제국의 황제]</b>로 기록하고 5대 칭호를 부여한 뒤, <b>제' + ((state.season.number || 1) + 1) + '시즌</b>으로 즉시 개막합니다.' +
+              '</p>' +
+            '</div>' +
+            '<button type="button" class="btn btn-gold btn-sm" data-host-action="open-reset-advance" style="width:100%;">🏆 제' + (state.season.number || 1) + '시즌 마감 → 제' + ((state.season.number || 1) + 1) + '시즌 개막</button>' +
+          '</div>' +
+          '<div class="host-reset-mode-card mode-clean">' +
+            '<div>' +
+              '<div class="host-reset-mode-title" style="color:#fca5a5;">🔄 기록 없이 현재 시즌 처음부터 깔끔 초기화</div>' +
+              '<p class="host-reset-mode-desc" style="margin-top:4px;">' +
+                '명예의 전당에 새 기록을 남기지 않고 <b>기존 명예의 전당은 유지</b>한 채, <b>제' + (state.season.number || 1) + '시즌</b> 게임 상태만 처음부터 깔끔하게 리셋합니다. (프리시즌 종료·재시작 용도)' +
+              '</p>' +
+            '</div>' +
+            '<button type="button" class="btn btn-crimson btn-sm" data-host-action="open-reset-clean" style="width:100%;">🔄 기록 없이 깔끔 초기화 선택</button>' +
+          '</div>' +
+        '</div>' +
       '</div>' +
 
       '<div class="host-section" style="margin-bottom:0;">' +
@@ -412,6 +457,166 @@
 
   function closeHostAdminModal() {
     const modal = document.getElementById('host-admin-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function renderHostResetConfirmModal(state) {
+    const titleEl = document.getElementById('host-reset-confirm-title');
+    const bodyEl = document.getElementById('host-reset-confirm-body');
+    const footerEl = document.getElementById('host-reset-confirm-footer');
+    if (!bodyEl || !footerEl || !state || !uiState.hostResetMode) return;
+
+    const mode = uiState.hostResetMode;
+    const isAdvance = mode === 'advance';
+    const curSeason = Math.max(1, (state.season && state.season.number) || 1);
+    const isPre = !!(state.season && state.season.isPreseason);
+    const targetSeason = isAdvance
+      ? curSeason + 1
+      : (uiState.hostResetToSeasonOne ? 1 : curSeason);
+    const lordsCount = Object.keys(state.lords || {}).length;
+    const hofCount = Array.isArray(state.hallOfFame) ? state.hallOfFame.length : 0;
+
+    if (titleEl) {
+      titleEl.textContent = uiState.hostResetStep === 2
+        ? '🚨 최종 확인 — 시즌 초기화 실행'
+        : (isAdvance
+          ? '🏆 시즌 마감 → 다음 시즌(+1) 즉시 개막 확인'
+          : '🔄 기록 없이 현재 시즌 깔끔 초기화 확인');
+    }
+
+    if (uiState.hostResetStep === 1) {
+      let modePreviewHtml = '';
+      if (isAdvance) {
+        const rankings = PTE.Engine.getLordRankings(state);
+        const top = rankings[0] || null;
+        modePreviewHtml =
+          '<div class="info-box" style="border-color:rgba(229,184,75,0.5);margin-bottom:10px;">' +
+            '<div style="font-weight:700;color:var(--gold);margin-bottom:4px;">👑 제' + curSeason + '시즌 마감 예정 1위 (명예의 전당 기록)</div>' +
+            (top
+              ? '<div class="text-sub" style="font-size:12.5px;">' +
+                  '<span class="lord-dot" style="background:' + top.lord.color + '"></span>' +
+                  '<b>' + escapeHtml(top.lord.name) + '</b> [' + escapeHtml(top.lord.kingdomName) + '] · 통합 <b class="text-gold">' + fmt(top.totalScore) + '점</b>' +
+                  ' (영토 ' + fmt(top.territoryScore) + ' + 광산 ' + fmt(top.mineScore) + ')' +
+                '</div>'
+              : '<div class="text-muted" style="font-size:12px;">현재 등록된 영주가 없습니다.</div>') +
+            '<div class="text-muted" style="font-size:11.5px;margin-top:4px;">실행 즉시 제' + curSeason + '시즌 5대 칭호가 정산되고 <b>제' + targetSeason + '시즌</b>이 바로 개막합니다.</div>' +
+          '</div>';
+      } else {
+        modePreviewHtml =
+          '<div class="info-box" style="border-color:rgba(217,76,76,0.45);margin-bottom:10px;">' +
+            '<div style="font-weight:700;color:#fca5a5;margin-bottom:4px;">🔄 제' + targetSeason + '시즌 기록 없는 깔끔 초기화</div>' +
+            '<div class="text-sub" style="font-size:12px;">현재 진행 중인 랭킹은 명예의 전당에 기록되지 않으며, 기존 명예의 전당(' + hofCount + '개 시즌 기록)은 그대로 보존됩니다.</div>' +
+          '</div>';
+      }
+
+      let cleanOptionsHtml = '';
+      if (!isAdvance) {
+        if (isPre) {
+          cleanOptionsHtml +=
+            '<label class="host-reset-option-row">' +
+              '<input type="checkbox" data-host-reset-opt="switch-regular" ' + (uiState.hostResetSwitchRegular ? 'checked' : '') + ' />' +
+              '<span><b>프리시즌 종료 → 정규 시즌(KST 주간 스케줄) 모드 전환 & 치트 OFF</b><br/><small class="text-muted">프리시즌 테스트를 마치고 정식 시즌을 개막할 때 체크하세요.</small></span>' +
+            '</label>';
+        }
+        if (curSeason > 1) {
+          cleanOptionsHtml +=
+            '<label class="host-reset-option-row">' +
+              '<input type="checkbox" data-host-reset-opt="reset-season-1" ' + (uiState.hostResetToSeasonOne ? 'checked' : '') + ' />' +
+              '<span><b>시즌 번호를 제1시즌으로 되돌리기</b><br/><small class="text-muted">체크하지 않으면 현재 제' + curSeason + '시즌 번호가 그대로 유지됩니다.</small></span>' +
+            '</label>';
+        }
+      }
+
+      bodyEl.innerHTML =
+        modePreviewHtml +
+        '<div class="host-reset-summary-grid">' +
+          '<div class="host-reset-box keep">' +
+            '<div class="host-reset-box-title text-emerald">✅ 유지되는 데이터</div>' +
+            '<ul>' +
+              '<li>모든 플레이어 Firebase 계정</li>' +
+              '<li>나라명 · 영주명 · 본성 자리(cap_0~7)</li>' +
+              '<li>' + (isAdvance ? '기존 명예의 전당 + 이번 제' + curSeason + '시즌 1위 추가' : '기존 명예의 전당 기록 그대로 유지') + '</li>' +
+              '<li>최초 3장 요약 카드 확인 여부 (재팝업 없음)</li>' +
+              (isAdvance ? '<li>이번 시즌 획득 5대 칭호 · 직전 황제 꾸미기 계승</li>' : '') +
+            '</ul>' +
+          '</div>' +
+          '<div class="host-reset-box wipe">' +
+            '<div class="host-reset-box-title" style="color:#fca5a5;">🧹 초기화되는 데이터 (' + lordsCount + '명 일괄)</div>' +
+            '<ul>' +
+              '<li>자원 (초기 1,500 G · 구리 광석 180개)</li>' +
+              '<li>대장간 티어 · 장착 장비 · 인벤토리</li>' +
+              '<li>무한 광산(0층) · 연구 전체 Lv.0</li>' +
+              '<li>훈련소 Lv.1 · 초기 충전권 · 영토/광산 0점</li>' +
+              '<li><b>6단계 시즌 개막 퀘스트</b> (새 시즌 재수령 가능)</li>' +
+              '<li>소형/대형 성 중립 복구(입문 소형 성 8곳 유지) · 보호막/수비/도전자 버프 · 대륙 속보</li>' +
+            '</ul>' +
+          '</div>' +
+        '</div>' +
+        cleanOptionsHtml +
+        '<label class="host-reset-option-row host-reset-ack-row">' +
+          '<input type="checkbox" data-host-reset-opt="ack" ' + (uiState.hostResetAck ? 'checked' : '') + ' />' +
+          '<span>위 유지/초기화 범위를 모두 확인했으며, 동시 접속 중인 모든 영주의 시즌 상태를 일괄 초기화하는 것에 동의합니다.</span>' +
+        '</label>';
+
+      footerEl.innerHTML =
+        '<button type="button" class="btn" data-host-action="close-reset-confirm">취소</button>' +
+        '<button type="button" class="btn ' + (isAdvance ? 'btn-gold' : 'btn-crimson') + '" data-host-action="next-reset-step" ' + (!uiState.hostResetAck ? 'disabled' : '') + '>' +
+          '1차 확인 완료 → 최종 확인 ▸' +
+        '</button>';
+    } else {
+      const actionHeadline = isAdvance
+        ? '🏆 제' + curSeason + '시즌 마감 → 제' + targetSeason + '시즌 즉시 개막'
+        : '🔄 기록 없이 제' + targetSeason + '시즌 처음부터 깔끔 초기화';
+      const subSummary = isAdvance
+        ? '제' + curSeason + '시즌 랭킹 1위를 명예의 전당과 직전 시즌 [제국의 황제]로 기록하고, 참여 영주 ' + lordsCount + '명과 대륙 전체를 제' + targetSeason + '시즌 초기 상태로 일괄 전환합니다.'
+        : '명예의 전당에 새 기록을 추가하지 않고, 참여 영주 ' + lordsCount + '명과 대륙 전체를 제' + targetSeason + '시즌 초기 상태로 일괄 리셋합니다.' +
+          (uiState.hostResetSwitchRegular ? ' (정규 시즌 모드 전환 · 치트 OFF 포함)' : '');
+
+      bodyEl.innerHTML =
+        '<div class="host-reset-final-alert">' +
+          '<div style="font-size:28px;margin-bottom:6px;">⚠️</div>' +
+          '<div style="font-size:15px;font-weight:800;color:#fecaca;margin-bottom:6px;">' + actionHeadline + '</div>' +
+          '<p class="text-sub" style="margin:0;font-size:12.5px;line-height:1.55;">' + subSummary + '</p>' +
+        '</div>' +
+        '<div class="info-box" style="font-size:12px;color:var(--text-sub);line-height:1.55;">' +
+          '• 초기화 후에는 이전 시즌의 장비·광산·연구·점수를 되돌릴 수 없습니다.<br/>' +
+          '• 현재 접속 중인 다른 친구들의 화면에도 <b>즉시 새 시즌 초기화가 자동 반영</b>되며 옛날 로컬 데이터가 서버를 덮어쓰지 않도록 보호됩니다.' +
+        '</div>';
+
+      footerEl.innerHTML =
+        '<button type="button" class="btn" data-host-action="prev-reset-step" ' + (uiState.hostResetBusy ? 'disabled' : '') + '>← 이전으로</button>' +
+        '<button type="button" class="btn btn-crimson" data-host-action="execute-season-reset" ' + (uiState.hostResetBusy ? 'disabled' : '') + '>' +
+          (uiState.hostResetBusy ? '⏳ 서버 일괄 초기화 처리 중...' : '🔥 최종 실행: 지금 시즌 초기화 확정') +
+        '</button>';
+    }
+  }
+
+  function openHostResetConfirmModal(state, mode) {
+    if (!state || !state.isHost) return;
+    uiState.hostResetMode = mode === 'advance' ? 'advance' : 'clean';
+    uiState.hostResetStep = 1;
+    uiState.hostResetAck = false;
+    uiState.hostResetSwitchRegular = !!(state.season && state.season.isPreseason);
+    uiState.hostResetToSeasonOne = false;
+    uiState.hostResetBusy = false;
+    renderHostResetConfirmModal(state);
+    const modal = document.getElementById('host-reset-confirm-modal');
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function refreshHostResetConfirmModal(state) {
+    const modal = document.getElementById('host-reset-confirm-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderHostResetConfirmModal(state);
+    }
+  }
+
+  function closeHostResetConfirmModal() {
+    uiState.hostResetMode = null;
+    uiState.hostResetStep = 1;
+    uiState.hostResetAck = false;
+    uiState.hostResetBusy = false;
+    const modal = document.getElementById('host-reset-confirm-modal');
     if (modal) modal.classList.add('hidden');
   }
 
@@ -713,10 +918,11 @@
     }
 
     const cur = status.currentMission;
+    const seasonNum = (state && state.season && state.season.number) || 1;
     banner.classList.toggle('is-claimable', !!cur.canClaim);
     banner.innerHTML =
       '<div class="guide-banner-main">' +
-        '<span class="guide-step-pill">🎯 가이드 ' + cur.step + '/' + status.totalSteps + '</span>' +
+        '<span class="guide-step-pill">🎯 제' + seasonNum + '시즌 개막 퀘스트 ' + cur.step + '/' + status.totalSteps + '</span>' +
         '<span class="guide-mission-text">' + escapeHtml(cur.title) + '</span>' +
         '<span class="guide-reward-chip">🎁 ' + escapeHtml(cur.rewardText) + '</span>' +
       '</div>' +
@@ -826,9 +1032,10 @@
         : '📖 대륙 정복 가이드 · 도움말';
     }
 
+    const seasonNum = (state && state.season && state.season.number) || 1;
     const missionTabLabel = gStatus
-      ? ('🎯 가이드 미션 (' + gStatus.claimedCount + '/' + gStatus.totalSteps + ')')
-      : '🎯 가이드 미션';
+      ? ('🎯 시즌 개막 퀘스트 (' + gStatus.claimedCount + '/' + gStatus.totalSteps + ')')
+      : '🎯 시즌 개막 퀘스트';
 
     let html =
       '<div class="help-mode-tabs">' +
@@ -875,16 +1082,16 @@
         '</div>';
     } else {
       if (!player || !gStatus) {
-        html += '<div class="info-box" style="text-align:center;">제국 건국 후 6단계 초보자 가이드 미션과 보상을 이용할 수 있습니다.</div>';
+        html += '<div class="info-box" style="text-align:center;">제국 건국 후 6단계 시즌 개막 퀘스트와 보상을 이용할 수 있습니다.</div>';
       } else {
         html +=
           '<div class="help-mission-head">' +
             '<div>' +
-              '<b class="text-gold">🎯 초보자 가이드 진행도: ' + gStatus.claimedCount + ' / ' + gStatus.totalSteps + '</b>' +
+              '<b class="text-gold">🎯 제' + seasonNum + '시즌 개막 퀘스트 진행도: ' + gStatus.claimedCount + ' / ' + gStatus.totalSteps + '</b>' +
               '<div class="text-sub" style="font-size:11.5px;margin-top:2px;">' +
                 (gStatus.completedAll
-                  ? '🎉 모든 가이드 미션을 완료했습니다!'
-                  : '이미 조건을 달성한 단계도 즉시 보상을 수령할 수 있습니다.') +
+                  ? '🎉 이번 시즌 개막 퀘스트 6단계를 모두 완료했습니다! (다음 시즌 개막 시 다시 초기화됩니다)'
+                  : '매 시즌 개막마다 자동 초기화되어 보상을 다시 수령할 수 있습니다. 이미 달성한 단계도 즉시 수령 가능합니다.') +
               '</div>' +
             '</div>' +
             (!gStatus.completedAll && gStatus.guideHidden
@@ -1091,6 +1298,9 @@
 
   function renderMapTab(state) {
     const container = document.getElementById('view-map');
+    const prevViewport = container ? container.querySelector('.map-viewport') : null;
+    const prevScrollLeft = prevViewport ? prevViewport.scrollLeft : 0;
+    const prevScrollTop = prevViewport ? prevViewport.scrollTop : 0;
     const selectedCfg = PTE.Engine.getCastleConfig(uiState.selectedCastleId) || PTE.Config.CASTLES_MAP[8];
     const selectedName = PTE.Engine.getCastleName(state, selectedCfg.id);
     const rt = state.castles[selectedCfg.id];
@@ -1286,6 +1496,7 @@
     const taxUnitLabel = PTE.Config.TAX_TICK_SECONDS === 60 ? '/분' : '/' + PTE.Config.TAX_TICK_SECONDS + '초';
 
     const zoomPct = Math.round(getEffectiveMapZoom() * 100);
+    const isZoomed = zoomPct > 100;
     container.innerHTML =
       '<div class="map-layout">' +
         '<div class="map-stage-wrap">' +
@@ -1299,15 +1510,17 @@
             (isFinalDay ? '<span class="badge badge-crimson">🔥 결전의 날 (토 22:00~일 22:00) 영토 점수 2배!</span>' : '') +
           '</div>' +
           '<div class="map-zoom-toolbar">' +
-            '<span class="text-sub" style="font-size:11.5px;">👆 성 터치로 상세 확인 · 드래그로 지도 이동</span>' +
+            '<span class="text-sub" style="font-size:11.5px;">' +
+              (isZoomed ? '👆 성 터치 상세 확인 · 드래그로 지도 이동' : '👆 성 터치 상세 확인 · ＋ 버튼으로 확대') +
+            '</span>' +
             '<div class="map-zoom-btns">' +
-              '<button type="button" class="btn btn-xs" data-action="map-zoom-out" aria-label="지도 축소">－</button>' +
+              '<button type="button" class="btn btn-xs" data-action="map-zoom-out" aria-label="지도 축소" ' + (!isZoomed ? 'disabled' : '') + '>－</button>' +
               '<span class="map-zoom-label">' + zoomPct + '%</span>' +
               '<button type="button" class="btn btn-xs" data-action="map-zoom-in" aria-label="지도 확대">＋</button>' +
               '<button type="button" class="btn btn-xs" data-action="map-zoom-reset">리셋</button>' +
             '</div>' +
           '</div>' +
-          '<div class="map-viewport">' + renderMapSvg(state) + '</div>' +
+          '<div class="map-viewport ' + (isZoomed ? 'is-zoomed' : '') + '">' + renderMapSvg(state) + '</div>' +
         '</div>' +
 
         '<div class="map-sidebar">' +
@@ -1354,6 +1567,14 @@
           '</div>' +
         '</div>' +
       '</div>';
+
+    if (isZoomed && (prevScrollLeft || prevScrollTop)) {
+      const nextViewport = container.querySelector('.map-viewport');
+      if (nextViewport) {
+        nextViewport.scrollLeft = prevScrollLeft;
+        nextViewport.scrollTop = prevScrollTop;
+      }
+    }
   }
 
   // ========================
@@ -3813,6 +4034,9 @@
     openHostAdminModal: openHostAdminModal,
     refreshHostAdminModal: refreshHostAdminModal,
     closeHostAdminModal: closeHostAdminModal,
+    openHostResetConfirmModal: openHostResetConfirmModal,
+    refreshHostResetConfirmModal: refreshHostResetConfirmModal,
+    closeHostResetConfirmModal: closeHostResetConfirmModal,
     openSeasonEndModal: openSeasonEndModal,
     closeSeasonEndModal: closeSeasonEndModal,
     openTitleSelectModal: openTitleSelectModal,

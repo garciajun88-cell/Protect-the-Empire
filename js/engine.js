@@ -98,19 +98,29 @@
     return typeof wallNowMs === 'number' ? wallNowMs : Date.now();
   }
 
+  function getSeasonDurationSec(state) {
+    const defaultDur = PTE.Config.SEASON_CONFIG.durationSeconds;
+    if (!state || !state.season || state.season.isPreseason) return defaultDur;
+    if (typeof state.season.startMs === 'number' && typeof state.season.endMs === 'number' && state.season.endMs > state.season.startMs) {
+      return Math.max(1, Math.floor((state.season.endMs - state.season.startMs) / 1000));
+    }
+    return defaultDur;
+  }
+
   function getSeasonElapsedSec(state, wallNowMs) {
     if (!state || !state.season) return 0;
     const nowMs = getVirtualNowMs(state, wallNowMs);
     if (state.season.isPreseason) {
       return Math.max(0, Math.floor((nowMs - (state.season.startMs || nowMs)) / 1000));
     }
+    const durSec = getSeasonDurationSec(state);
     if (state.season.status === 'offseason') {
-      return PTE.Config.SEASON_CONFIG.durationSeconds;
+      return durSec;
     }
     return clamp(
       Math.floor((nowMs - (state.season.startMs || nowMs)) / 1000),
       0,
-      PTE.Config.SEASON_CONFIG.durationSeconds
+      durSec
     );
   }
 
@@ -216,7 +226,7 @@
     return rem > 0 && rem <= PTE.Config.SEASON_CONFIG.doubleScoreLastSeconds;
   }
 
-  function computeWeightedScoreHours(t0, t1, isPreseason) {
+  function computeWeightedScoreHours(t0, t1, isPreseason, customDurationSec) {
     if (isPreseason) {
       const a = Math.max(0, t0);
       const b = Math.max(0, t1);
@@ -224,11 +234,12 @@
       return (b - a) / 3600;
     }
     const sc = PTE.Config.SEASON_CONFIG;
-    const a = clamp(t0, 0, sc.durationSeconds);
-    const b = clamp(t1, 0, sc.durationSeconds);
+    const dur = typeof customDurationSec === 'number' && customDurationSec > 0 ? customDurationSec : sc.durationSeconds;
+    const a = clamp(t0, 0, dur);
+    const b = clamp(t1, 0, dur);
     if (b <= a) return 0;
 
-    const dblStart = sc.doubleScoreStartSeconds;
+    const dblStart = Math.max(0, dur - sc.doubleScoreLastSeconds);
     const normalSec = Math.max(0, Math.min(b, dblStart) - Math.min(a, dblStart));
     const doubleSec = Math.max(0, Math.max(b, dblStart) - Math.max(a, dblStart));
     return (normalSec + doubleSec * 2) / 3600;
@@ -240,13 +251,14 @@
     if (!cfg || !rt) return;
 
     const isPre = !!(state.season && state.season.isPreseason);
+    const durSec = getSeasonDurationSec(state);
     const rawSec = typeof atSec === 'number' ? atSec : state.season.elapsedSeconds;
-    const nowSec = isPre ? Math.max(0, rawSec) : clamp(rawSec, 0, PTE.Config.SEASON_CONFIG.durationSeconds);
+    const nowSec = isPre ? Math.max(0, rawSec) : clamp(rawSec, 0, durSec);
     const ratePerHour = PTE.Config.SEASON_CONFIG.territoryScorePerHour[cfg.type] || 0;
     const syncedAt = typeof rt.scoreSyncedAtSec === 'number' ? rt.scoreSyncedAtSec : 0;
 
     if (rt.ownerId && state.lords[rt.ownerId] && ratePerHour > 0 && nowSec > syncedAt) {
-      const wHours = computeWeightedScoreHours(syncedAt, nowSec, isPre);
+      const wHours = computeWeightedScoreHours(syncedAt, nowSec, isPre, durSec);
       state.lords[rt.ownerId].territoryScoreBanked =
         (state.lords[rt.ownerId].territoryScoreBanked || 0) + wHours * ratePerHour;
     }
@@ -263,8 +275,9 @@
     const lord = state.lords[lordId];
     if (!lord) return 0;
     const isPre = !!(state.season && state.season.isPreseason);
+    const durSec = getSeasonDurationSec(state);
     const rawSec = typeof atSec === 'number' ? atSec : state.season.elapsedSeconds;
-    const nowSec = isPre ? Math.max(0, rawSec) : clamp(rawSec, 0, PTE.Config.SEASON_CONFIG.durationSeconds);
+    const nowSec = isPre ? Math.max(0, rawSec) : clamp(rawSec, 0, durSec);
     let total = lord.territoryScoreBanked || 0;
 
     PTE.Config.CASTLES_MAP.forEach(function (cfg) {
@@ -274,7 +287,7 @@
       if (ratePerHour <= 0) return;
       const syncedAt = typeof rt.scoreSyncedAtSec === 'number' ? rt.scoreSyncedAtSec : 0;
       if (nowSec > syncedAt) {
-        total += computeWeightedScoreHours(syncedAt, nowSec, isPre) * ratePerHour;
+        total += computeWeightedScoreHours(syncedAt, nowSec, isPre, durSec) * ratePerHour;
       }
     });
     return total;
@@ -544,8 +557,8 @@
     rt.garrisonReadiness = nextSum > 0 ? clamp(curSum / nextSum, 0, 1) : 1.0;
 
     if (nextSum >= 1) {
-      lord.tutorial = PTE.State.normalizeTutorial(lord.tutorial);
-      lord.tutorial.garrisonSavedOnce = true;
+      const tut = syncTutorialForSeason(state, lord);
+      tut.garrisonSavedOnce = true;
     }
 
     const rateHr = getCastleRecoveryRatePerHour(lord, cfg);
@@ -2742,7 +2755,7 @@
     const nowMs = getVirtualNowMs(state, wallNowMs);
     const settleSec = state.season.isPreseason
       ? getSeasonElapsedSec(state, nowMs)
-      : PTE.Config.SEASON_CONFIG.durationSeconds;
+      : Math.min(getSeasonElapsedSec(state, nowMs), getSeasonDurationSec(state));
 
     state.season.elapsedSeconds = settleSec;
     state.season.status = 'offseason';
@@ -2915,6 +2928,7 @@
 
     const record = state.season.pendingSettlement || settleCurrentSeason(state, nowMs);
     const nextNum = state.season.number + 1;
+    const nextResetToken = Math.max(nowMs, (state.season.seasonResetToken || 0) + 1);
     const prevChampionId = record.championId || null;
     const prevChampionName = record.championName || null;
     const prevChampionKingdom = record.championKingdom || '';
@@ -2924,7 +2938,7 @@
       : clamp(Math.floor((nowMs - weekInfo.seasonStartMs) / 1000), 0, PTE.Config.SEASON_CONFIG.durationSeconds);
     const phase = state.season.isPreseason ? 'active' : (nowMs < weekInfo.seasonEndMs ? 'active' : 'offseason');
 
-    // 기존 참여 플레이어 유지(계정·나라·영주명·본성 위치·설정) + 자원/장비/광산/연구 리셋 + 칭호 계승
+    // 기존 참여 플레이어 유지(계정·나라·영주명·본성 위치·설정) + 자원/장비/광산/연구/개막 퀘스트 리셋 + 칭호 계승
     const newLords = {};
     const newCastles = PTE.State.createInitialCastles(initialElapsed);
 
@@ -2967,8 +2981,10 @@
         preselectedTitleBuffId: null,
         pendingTitleChoices: carryPending,
         needsLoginTitleChoice: needsChoice,
+        seasonNumber: nextNum,
+        seasonResetToken: nextResetToken,
         settings: oldLord.settings,
-        tutorial: oldLord.tutorial
+        tutorial: PTE.State.createSeasonResetTutorial(oldLord.tutorial, nextNum, nextResetToken)
       });
       fresh.isPlayer = (uid === state.myUid);
       newLords[uid] = fresh;
@@ -3001,6 +3017,7 @@
     state.season.prevChampionKingdom = prevChampionKingdom;
     state.season.pendingSettlement = null;
     state.season.seasonResetNonce = (state.season.seasonResetNonce || 0) + 1;
+    state.season.seasonResetToken = nextResetToken;
 
     const me = getMyLord(state);
     state.season.pendingTitleChoices = me ? me.pendingTitleChoices : null;
@@ -3012,7 +3029,7 @@
     addChronicle(
       state,
       'system',
-      '🌅 제' + nextNum + '시즌이 개막했습니다! 시작 자원 [1,500 G · 구리 180개] 지급 · 직전 시즌 [제국의 황제] 👑 ' + empName,
+      '🌅 제' + nextNum + '시즌이 개막했습니다! 시작 자원 [1,500 G · 구리 180개] 및 시즌 개막 퀘스트가 초기화되었습니다 · 직전 시즌 [제국의 황제] 👑 ' + empName,
       nowMs
     );
 
@@ -3020,21 +3037,167 @@
   }
 
   /**
-   * 방장 전용: [테스트 종료 및 시즌 1 깔끔 초기화]
-   * - 기존 가입자(계정·나라/영주명·본성 위치·설정)는 그대로 유지
-   * - 모든 자원·장비·광산·연구·중립 성 점령 상태·점수·칭호·명예의 전당을 제1시즌 초기 상태로 리셋
-   * - 정규 시즌(KST 월 08:00 ~ 일 22:00) 모드로 전환하고 치트 패널 OFF
+   * 방장 전용 시즌 수동 초기화 (모드 1):
+   * [🏆 현재 시즌 마감 → 다음 시즌(+1) 즉시 개막]
+   * - 현재 랭킹 1위를 명예의 전당과 직전 시즌 '제국의 황제'로 기록 (5대 칭호 포함)
+   * - seasonNumber를 +1 올리고 모든 영주·중립 성·로그·6단계 개막 퀘스트를 초기화해 즉시 개막
+   * - 유지: 계정·나라명·영주명·본성 위치·설정·tutorial.introSeen·명예의 전당(이번 기록 추가)
    */
-  function buildHostCleanResetToSeasonOne(state, wallNowMs) {
+  function buildHostAdvanceNextSeason(state, wallNowMs) {
     const nowMs = getVirtualNowMs(state, wallNowMs);
-    const weekInfo = PTE.Config.getKstWeekInfo(nowMs);
-    const status = weekInfo.phase; // 일 22:00~월 08:00이면 'offseason' (월 08:00 시즌 1 자동 개막 대기)
-    const initialElapsed = status === 'active'
-      ? clamp(Math.floor((nowMs - weekInfo.seasonStartMs) / 1000), 0, PTE.Config.SEASON_CONFIG.durationSeconds)
-      : 0;
+    Object.keys(state.lords || {}).forEach(function (uid) {
+      settlePlayerResourcesUpTo(state, uid, nowMs);
+    });
+
+    const record = state.season.pendingSettlement || settleCurrentSeason(state, nowMs);
+    const nextNum = Math.max(1, (state.season.number || 1)) + 1;
+    const nextResetToken = Math.max(nowMs, (state.season.seasonResetToken || 0) + 1);
+    const nextNonce = (state.season.seasonResetNonce || 0) + 1;
+
+    const rawWeek = PTE.Config.getKstWeekInfo(nowMs);
+    const activeWeek = nowMs >= rawWeek.seasonEndMs
+      ? PTE.Config.getKstWeekInfo(rawWeek.nextStartMs)
+      : rawWeek;
 
     const newLords = {};
-    const newCastles = PTE.State.createInitialCastles(initialElapsed);
+    const newCastles = PTE.State.createInitialCastles(0);
+
+    Object.keys(state.lords || {}).forEach(function (uid) {
+      const oldLord = state.lords[uid];
+      if (!oldLord || !oldLord.capitalId) return;
+
+      const earned = (record.earnedByLord && record.earnedByLord[uid]) ? record.earnedByLord[uid] : [];
+      const choices = buildSelectableBuffsForTitles(earned);
+      const allowedIds = choices.map(function (c) { return c.id; });
+
+      let activeBuff = null;
+      let needsChoice = false;
+      let carryPending = null;
+
+      if (oldLord.preselectedTitleBuffId && allowedIds.indexOf(oldLord.preselectedTitleBuffId) !== -1) {
+        activeBuff = oldLord.preselectedTitleBuffId;
+      } else if (choices.length === 1) {
+        activeBuff = choices[0].id;
+      } else if (choices.length >= 2) {
+        activeBuff = choices[0].id;
+        needsChoice = true;
+        carryPending = {
+          nextSeasonNumber: nextNum,
+          playerTitles: earned,
+          isEmperor: earned.indexOf('champion') !== -1,
+          choices: choices
+        };
+      }
+
+      const fresh = PTE.State.createInitialPlayerDoc({
+        uid: uid,
+        username: oldLord.username || '',
+        name: oldLord.name,
+        kingdomName: oldLord.kingdomName,
+        capitalId: oldLord.capitalId,
+        color: oldLord.color,
+        nowMs: nowMs,
+        createdAtMs: oldLord.createdAtMs || nowMs,
+        earnedPrevTitles: earned,
+        activeTitleBuffId: activeBuff,
+        preselectedTitleBuffId: null,
+        pendingTitleChoices: carryPending,
+        needsLoginTitleChoice: needsChoice,
+        seasonNumber: nextNum,
+        seasonResetToken: nextResetToken,
+        settings: oldLord.settings,
+        tutorial: PTE.State.createSeasonResetTutorial(oldLord.tutorial, nextNum, nextResetToken)
+      });
+      fresh.isPlayer = (uid === state.myUid);
+      newLords[uid] = fresh;
+
+      if (newCastles[fresh.capitalId]) {
+        newCastles[fresh.capitalId].ownerId = uid;
+        newCastles[fresh.capitalId].isEmptyCapital = false;
+        newCastles[fresh.capitalId].customName = fresh.kingdomName;
+        newCastles[fresh.capitalId].lastCapturedAt = 0;
+        newCastles[fresh.capitalId].scoreSyncedAtSec = 0;
+      }
+    });
+
+    const newMeta = {
+      seasonNumber: nextNum,
+      seasonName: '제' + nextNum + '시즌: 패권의 계승',
+      isPreseason: !!state.season.isPreseason,
+      cheatPanelEnabled: !!state.season.cheatPanelEnabled,
+      hostUid: state.season.hostUid || state.myUid,
+      weekIndex: activeWeek.weekIndex,
+      startMs: nowMs,
+      endMs: activeWeek.seasonEndMs,
+      nextStartMs: activeWeek.nextStartMs,
+      status: 'active',
+      prevChampionId: record.championId || null,
+      prevChampionName: record.championName || null,
+      prevChampionKingdom: record.championKingdom || '',
+      pendingSettlement: null,
+      hallOfFame: Array.isArray(state.hallOfFame) ? JSON.parse(JSON.stringify(state.hallOfFame)) : [],
+      seasonResetNonce: nextNonce,
+      seasonResetToken: nextResetToken,
+      updatedAtMs: nowMs
+    };
+
+    const empName = record.championName || '없음';
+    const startMsg =
+      '🏆 방장이 제' + record.seasonNumber + '시즌을 마감하고 제' + nextNum + '시즌을 즉시 개막했습니다! ' +
+      '직전 시즌 [제국의 황제]: 👑 ' + empName + ' · 시작 자원 1,500G / 구리 180개 및 개막 퀘스트 초기화';
+
+    const logs = [{
+      id: 'evt_' + nowMs + '_advance',
+      time: 0,
+      createdAtMs: nowMs,
+      type: 'system',
+      text: startMsg
+    }];
+
+    return {
+      meta: newMeta,
+      castles: newCastles,
+      lords: newLords,
+      logs: logs,
+      seasonNumber: nextNum,
+      record: record,
+      msg: startMsg
+    };
+  }
+
+  /**
+   * 방장 전용 시즌 수동 초기화 (모드 2):
+   * [🔄 기록 없이 현재 시즌 처음부터 깔끔 초기화]
+   * - 명예의 전당에 기록하지 않고 기존 명예의 전당은 그대로 유지
+   * - 현재 시즌 번호(또는 옵션 지정 시 시즌 1) 그대로 게임 상태만 처음부터 깔끔하게 리셋
+   * - 유지: 계정·나라명·영주명·본성 위치·설정·기존 명예의 전당·tutorial.introSeen
+   */
+  function buildHostCleanResetCurrentSeason(state, wallNowMs, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const nowMs = getVirtualNowMs(state, wallNowMs);
+    const resetToSeasonOne = !!o.resetToSeasonOne;
+    const targetSeasonNum = resetToSeasonOne ? 1 : Math.max(1, Math.floor(state.season.number || 1));
+    const switchToRegularMode = typeof o.switchToRegularMode === 'boolean'
+      ? o.switchToRegularMode
+      : !!state.season.isPreseason;
+
+    const nextIsPreseason = switchToRegularMode ? false : !!state.season.isPreseason;
+    const nextCheatPanel = switchToRegularMode ? false : !!state.season.cheatPanelEnabled;
+    const nextResetToken = Math.max(nowMs, (state.season.seasonResetToken || 0) + 1);
+    const nextNonce = (state.season.seasonResetNonce || 0) + 1;
+
+    const rawWeek = PTE.Config.getKstWeekInfo(nowMs);
+    const activeWeek = nowMs >= rawWeek.seasonEndMs
+      ? PTE.Config.getKstWeekInfo(rawWeek.nextStartMs)
+      : rawWeek;
+
+    const keepPrevTitles = !resetToSeasonOne && targetSeasonNum > 1;
+    const preservedHallOfFame = Array.isArray(state.hallOfFame)
+      ? JSON.parse(JSON.stringify(state.hallOfFame))
+      : [];
+
+    const newLords = {};
+    const newCastles = PTE.State.createInitialCastles(0);
 
     Object.keys(state.lords || {}).forEach(function (uid) {
       const oldLord = state.lords[uid];
@@ -3048,20 +3211,15 @@
         color: oldLord.color,
         nowMs: nowMs,
         createdAtMs: oldLord.createdAtMs || nowMs,
-        earnedPrevTitles: [],
-        activeTitleBuffId: null,
+        earnedPrevTitles: keepPrevTitles && Array.isArray(oldLord.earnedPrevTitles) ? oldLord.earnedPrevTitles.slice() : [],
+        activeTitleBuffId: keepPrevTitles ? oldLord.activeTitleBuffId : null,
         preselectedTitleBuffId: null,
         pendingTitleChoices: null,
         needsLoginTitleChoice: false,
+        seasonNumber: targetSeasonNum,
+        seasonResetToken: nextResetToken,
         settings: oldLord.settings,
-        tutorial: {
-          introSeen: !!(oldLord.tutorial && oldLord.tutorial.introSeen),
-          guideHidden: false,
-          claimedSteps: [],
-          completedAll: false,
-          garrisonSavedOnce: false,
-          isLegacyUser: false
-        }
+        tutorial: PTE.State.createSeasonResetTutorial(oldLord.tutorial, targetSeasonNum, nextResetToken)
       });
       fresh.isPlayer = (uid === state.myUid);
       newLords[uid] = fresh;
@@ -3070,38 +3228,40 @@
         newCastles[fresh.capitalId].ownerId = uid;
         newCastles[fresh.capitalId].isEmptyCapital = false;
         newCastles[fresh.capitalId].customName = fresh.kingdomName;
-        newCastles[fresh.capitalId].scoreSyncedAtSec = initialElapsed;
+        newCastles[fresh.capitalId].lastCapturedAt = 0;
+        newCastles[fresh.capitalId].scoreSyncedAtSec = 0;
       }
     });
 
-    const nextNonce = (state.season.seasonResetNonce || 0) + 1;
     const newMeta = {
-      seasonNumber: 1,
-      seasonName: '제1시즌: 깨어난 대륙',
-      isPreseason: false,
-      cheatPanelEnabled: false,
+      seasonNumber: targetSeasonNum,
+      seasonName: targetSeasonNum === 1 ? '제1시즌: 깨어난 대륙' : ('제' + targetSeasonNum + '시즌: 패권의 계승'),
+      isPreseason: nextIsPreseason,
+      cheatPanelEnabled: nextCheatPanel,
       hostUid: state.season.hostUid || state.myUid,
-      weekIndex: weekInfo.weekIndex,
-      startMs: weekInfo.seasonStartMs,
-      endMs: weekInfo.seasonEndMs,
-      nextStartMs: weekInfo.nextStartMs,
-      status: status,
-      prevChampionId: null,
-      prevChampionName: null,
-      prevChampionKingdom: null,
+      weekIndex: activeWeek.weekIndex,
+      startMs: nowMs,
+      endMs: activeWeek.seasonEndMs,
+      nextStartMs: activeWeek.nextStartMs,
+      status: 'active',
+      prevChampionId: keepPrevTitles ? (state.season.prevChampionId || null) : null,
+      prevChampionName: keepPrevTitles ? (state.season.prevChampionName || null) : null,
+      prevChampionKingdom: keepPrevTitles ? (state.season.prevChampionKingdom || null) : null,
       pendingSettlement: null,
-      hallOfFame: [],
+      hallOfFame: preservedHallOfFame,
       seasonResetNonce: nextNonce,
+      seasonResetToken: nextResetToken,
       updatedAtMs: nowMs
     };
 
-    const startMsg = status === 'offseason'
-      ? '⚔️ 방장이 테스트를 종료하고 제1시즌 깔끔 초기화를 완료했습니다! 월요일 08:00(KST)에 제1시즌이 정식 개막합니다.'
-      : '⚔️ 방장이 테스트를 종료하고 제1시즌을 깔끔하게 개막했습니다! (기존 영주 본성 유지 · 시작 자원 1,500G / 구리 180개)';
+    const modeNote = switchToRegularMode ? ' · 정규 시즌 모드 전환' : '';
+    const startMsg =
+      '🔄 방장이 제' + targetSeasonNum + '시즌을 기록 없이 처음부터 깔끔하게 초기화했습니다!' +
+      modeNote + ' (기존 본성·명예의 전당 유지 · 시작 자원 1,500G / 구리 180개 · 시즌 개막 퀘스트 초기화)';
 
     const logs = [{
       id: 'evt_' + nowMs + '_reset',
-      time: initialElapsed,
+      time: 0,
       createdAtMs: nowMs,
       type: 'system',
       text: startMsg
@@ -3112,8 +3272,16 @@
       castles: newCastles,
       lords: newLords,
       logs: logs,
+      seasonNumber: targetSeasonNum,
       msg: startMsg
     };
+  }
+
+  function buildHostCleanResetToSeasonOne(state, wallNowMs) {
+    return buildHostCleanResetCurrentSeason(state, wallNowMs, {
+      resetToSeasonOne: true,
+      switchToRegularMode: true
+    });
   }
 
   // ========================
@@ -3281,16 +3449,57 @@
   }
 
   // ========================
-  // 10. 초반 10초 요약 카드 & 6단계 초보자 가이드 미션
+  // 10. 초반 10초 요약 카드 & 6단계 시즌 개막 퀘스트
   // ========================
 
-  function getLordTutorial(lord) {
+  function syncTutorialForSeason(state, lord) {
+    if (!lord) return PTE.State.createDefaultTutorial(true);
+    const hasSeason = !!(state && state.season);
+    const curSeasonNum = hasSeason && typeof state.season.number === 'number'
+      ? Math.max(1, Math.floor(state.season.number))
+      : 1;
+    const curResetToken = hasSeason && typeof state.season.seasonResetToken === 'number'
+      ? state.season.seasonResetToken
+      : 0;
+
+    if (!lord.tutorial || typeof lord.tutorial !== 'object') {
+      lord.tutorial = PTE.State.createDefaultTutorial(true, {
+        seasonNumber: curSeasonNum,
+        resetToken: curResetToken
+      });
+      return lord.tutorial;
+    }
+
+    if (
+      !Array.isArray(lord.tutorial.claimedSteps) ||
+      typeof lord.tutorial.seasonNumber !== 'number' ||
+      typeof lord.tutorial.resetToken !== 'number'
+    ) {
+      lord.tutorial = PTE.State.normalizeTutorial(lord.tutorial);
+    }
+
+    if (
+      hasSeason &&
+      (lord.tutorial.seasonNumber !== curSeasonNum || lord.tutorial.resetToken !== curResetToken)
+    ) {
+      // 새 시즌 개막 또는 방장 시즌 초기화 시 퀘스트 진행도 자동 초기화 (introSeen 유지)
+      lord.tutorial = PTE.State.createSeasonResetTutorial(lord.tutorial, curSeasonNum, curResetToken);
+    }
+    return lord.tutorial;
+  }
+
+  function getLordTutorial(lord, state) {
+    if (state) return syncTutorialForSeason(state, lord);
     if (!lord) return PTE.State.createDefaultTutorial(true);
     if (!lord.tutorial || typeof lord.tutorial !== 'object') {
       lord.tutorial = PTE.State.createDefaultTutorial(true);
       return lord.tutorial;
     }
-    if (!Array.isArray(lord.tutorial.claimedSteps)) {
+    if (
+      !Array.isArray(lord.tutorial.claimedSteps) ||
+      typeof lord.tutorial.seasonNumber !== 'number' ||
+      typeof lord.tutorial.resetToken !== 'number'
+    ) {
       lord.tutorial = PTE.State.normalizeTutorial(lord.tutorial);
     }
     return lord.tutorial;
@@ -3329,7 +3538,7 @@
 
   function isGuideMissionConditionMet(state, lord, step) {
     if (!lord) return false;
-    const tut = getLordTutorial(lord);
+    const tut = getLordTutorial(lord, state);
     if (step === 1) {
       return !!((lord.stats && lord.stats.itemsCrafted >= 1) ||
         hasAnyEquippedItem(lord) ||
@@ -3384,7 +3593,7 @@
       };
     }
 
-    const tut = getLordTutorial(lord);
+    const tut = getLordTutorial(lord, state);
     const steps = missions.map(function (m) {
       const isClaimed = tut.claimedSteps.indexOf(m.step) !== -1;
       const isMet = isClaimed || isGuideMissionConditionMet(state, lord, m.step);
@@ -3426,7 +3635,7 @@
     const mDef = missions.find(function (m) { return m.step === step; });
     if (!mDef) return { ok: false, msg: '잘못된 가이드 미션 단계입니다.' };
 
-    const tut = getLordTutorial(lord);
+    const tut = getLordTutorial(lord, state);
     if (tut.claimedSteps.indexOf(step) !== -1) {
       return { ok: false, msg: '이미 보상을 수령한 미션입니다.' };
     }
@@ -3463,9 +3672,10 @@
     }
 
     const rewardSummary = rewardParts.join(' + ');
+    const seasonNum = (state && state.season && state.season.number) || 1;
     const msg = allDone
-      ? '🎉 가이드 6단계 모두 완료! (' + rewardSummary + ' 수령) 이제 대륙의 황제를 향해 진군하세요!'
-      : '🎁 가이드 ' + step + '단계 완료 보상 수령: ' + rewardSummary;
+      ? '🎉 제' + seasonNum + '시즌 개막 퀘스트 6단계 모두 완료! (' + rewardSummary + ' 수령) 이제 대륙의 황제를 향해 진군하세요!'
+      : '🎁 시즌 개막 퀘스트 ' + step + '단계 완료 보상 수령: ' + rewardSummary;
 
     return {
       ok: true,
@@ -3480,7 +3690,7 @@
     const targetId = lordId || getMyLordId(state);
     const lord = targetId && state && state.lords ? state.lords[targetId] : null;
     if (!lord) return { ok: false };
-    const tut = getLordTutorial(lord);
+    const tut = getLordTutorial(lord, state);
     tut.introSeen = true;
     return { ok: true };
   }
@@ -3489,7 +3699,7 @@
     const targetId = lordId || getMyLordId(state);
     const lord = targetId && state && state.lords ? state.lords[targetId] : null;
     if (!lord) return { ok: false };
-    const tut = getLordTutorial(lord);
+    const tut = getLordTutorial(lord, state);
     tut.guideHidden = !!hidden;
     return { ok: true, hidden: tut.guideHidden };
   }
@@ -3501,6 +3711,7 @@
     getOccupiedCapitalsCount: getOccupiedCapitalsCount,
     isEmptyCapital: isEmptyCapital,
     getVirtualNowMs: getVirtualNowMs,
+    getSeasonDurationSec: getSeasonDurationSec,
     getSeasonElapsedSec: getSeasonElapsedSec,
     getCurrentKstLabel: getCurrentKstLabel,
     getSecondsUntilNextDaily08Kst: getSecondsUntilNextDaily08Kst,
@@ -3598,6 +3809,8 @@
     preselectNextSeasonTitle: preselectNextSeasonTitle,
     confirmLoginTitleChoice: confirmLoginTitleChoice,
     launchNextSeasonAtWeek: launchNextSeasonAtWeek,
+    buildHostAdvanceNextSeason: buildHostAdvanceNextSeason,
+    buildHostCleanResetCurrentSeason: buildHostCleanResetCurrentSeason,
     buildHostCleanResetToSeasonOne: buildHostCleanResetToSeasonOne,
     settlePlayerResourcesUpTo: settlePlayerResourcesUpTo,
     tickLocalDisplay: tickLocalDisplay,
@@ -3606,6 +3819,7 @@
     cheatAddOres: cheatAddOres,
     cheatRestoreCharges: cheatRestoreCharges,
     cheatAddTestScore: cheatAddTestScore,
+    syncTutorialForSeason: syncTutorialForSeason,
     getLordTutorial: getLordTutorial,
     getStarterSmallCastleForLord: getStarterSmallCastleForLord,
     isGuideMissionConditionMet: isGuideMissionConditionMet,

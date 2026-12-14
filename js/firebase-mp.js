@@ -21,10 +21,12 @@ import {
   doc,
   collection,
   getDoc,
+  getDocs,
   setDoc,
   updateDoc,
   onSnapshot,
-  runTransaction
+  runTransaction,
+  writeBatch
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
 
 const firebaseConfig = {
@@ -112,11 +114,15 @@ function stripUndefined(obj) {
 function buildTxState(metaData, mapData, logsData, lordsMap, myUid, nowMs) {
   const isPre = !!(metaData && metaData.isPreseason);
   const startMs = (metaData && metaData.startMs) || nowMs;
+  const endMs = (metaData && metaData.endMs) || PTE.Config.getKstWeekInfo(nowMs).seasonEndMs;
+  const spanSec = !isPre && endMs > startMs
+    ? Math.max(1, Math.floor((endMs - startMs) / 1000))
+    : PTE.Config.SEASON_CONFIG.durationSeconds;
   const elapsedSec = isPre
     ? Math.max(0, Math.floor((nowMs - startMs) / 1000))
     : (metaData && metaData.status === 'offseason'
-      ? PTE.Config.SEASON_CONFIG.durationSeconds
-      : Math.max(0, Math.min(PTE.Config.SEASON_CONFIG.durationSeconds, Math.floor((nowMs - startMs) / 1000))));
+      ? spanSec
+      : Math.max(0, Math.min(spanSec, Math.floor((nowMs - startMs) / 1000))));
 
   const castles = PTE.State.normalizeCastlesMap(mapData && mapData.castles, elapsedSec);
   const lords = {};
@@ -140,11 +146,11 @@ function buildTxState(metaData, mapData, logsData, lordsMap, myUid, nowMs) {
       hostUid: (metaData && metaData.hostUid) || null,
       weekIndex: (metaData && metaData.weekIndex) || PTE.Config.getKstWeekInfo(nowMs).weekIndex,
       startMs: startMs,
-      endMs: (metaData && metaData.endMs) || PTE.Config.getKstWeekInfo(nowMs).seasonEndMs,
+      endMs: endMs,
       nextStartMs: (metaData && metaData.nextStartMs) || PTE.Config.getKstWeekInfo(nowMs).nextStartMs,
       status: (metaData && metaData.status) || 'active',
       elapsedSeconds: elapsedSec,
-      durationSeconds: PTE.Config.SEASON_CONFIG.durationSeconds,
+      durationSeconds: spanSec,
       dayNumber: Math.min(7, Math.floor(elapsedSec / 86400) + 1),
       prevChampionId: (metaData && metaData.prevChampionId) || null,
       prevChampionName: (metaData && metaData.prevChampionName) || null,
@@ -153,7 +159,8 @@ function buildTxState(metaData, mapData, logsData, lordsMap, myUid, nowMs) {
       pendingTitleChoices: me ? me.pendingTitleChoices : null,
       preselectedTitleBuffId: me ? me.preselectedTitleBuffId : null,
       needsLoginTitleChoice: me ? !!me.needsLoginTitleChoice : false,
-      seasonResetNonce: (metaData && metaData.seasonResetNonce) || 0
+      seasonResetNonce: (metaData && metaData.seasonResetNonce) || 0,
+      seasonResetToken: (metaData && metaData.seasonResetToken) || 0
     },
     lords: lords,
     castles: castles,
@@ -182,8 +189,20 @@ function serializeSeasonMeta(txState, nowMs) {
     pendingSettlement: txState.season.pendingSettlement || null,
     hallOfFame: Array.isArray(txState.hallOfFame) ? txState.hallOfFame : [],
     seasonResetNonce: txState.season.seasonResetNonce || 0,
+    seasonResetToken: txState.season.seasonResetToken || 0,
     updatedAtMs: nowMs
   });
+}
+
+function checkSeasonTokenMatch(metaData, expectedSeasonMeta) {
+  if (!expectedSeasonMeta) return;
+  const serverToken = (metaData && metaData.seasonResetToken) || 0;
+  const serverSeasonNum = (metaData && metaData.seasonNumber) || 1;
+  const expectedToken = expectedSeasonMeta.seasonResetToken || 0;
+  const expectedSeasonNum = expectedSeasonMeta.seasonNumber || 1;
+  if (serverToken !== expectedToken || serverSeasonNum !== expectedSeasonNum) {
+    throw makeGameError('새 시즌이 시작되어 게임 상태가 초기화되었습니다.', 'SEASON_RESET_CONFLICT');
+  }
 }
 
 function collectPlayerUidsFromMap(mapData) {
@@ -402,6 +421,8 @@ const FirebaseMP = {
         castles[chosenSlot.capitalId].lastCapturedAt = elapsedSec;
         castles[chosenSlot.capitalId].scoreSyncedAtSec = elapsedSec;
 
+        const curSeasonNum = metaData.seasonNumber || 1;
+        const curResetToken = metaData.seasonResetToken || 0;
         const newPlayerDoc = PTE.State.createInitialPlayerDoc({
           uid: uid,
           username: username || '',
@@ -410,7 +431,13 @@ const FirebaseMP = {
           capitalId: chosenSlot.capitalId,
           color: chosenSlot.color,
           nowMs: nowMs,
-          settings: PTE.State.loadLocalPrefs()
+          seasonNumber: curSeasonNum,
+          seasonResetToken: curResetToken,
+          settings: PTE.State.loadLocalPrefs(),
+          tutorial: PTE.State.createDefaultTutorial(false, {
+            seasonNumber: curSeasonNum,
+            resetToken: curResetToken
+          })
         });
 
         const logs = logsSnap.exists() && Array.isArray(logsSnap.data().entries)
@@ -443,19 +470,61 @@ const FirebaseMP = {
   },
 
   /**
-   * 개인 행동 저장 (제작, 업그레이드, 충전, 광산 도전, 광물 판매, 칭호 선택 등)
+   * 최신 서버 상태 즉시 재조회 (시즌 초기화 감지 시 옛날 로컬 상태 덮어쓰기 방지용)
    */
-  async savePlayerState(uid, lordObj, optionalLogEntry) {
+  async fetchFreshWorldState() {
+    try {
+      const [metaSnap, mapSnap, logsSnap, playersSnap] = await Promise.all([
+        getDoc(metaSeasonRef()),
+        getDoc(worldMapRef()),
+        getDoc(worldLogsRef()),
+        getDocs(playersColRef())
+      ]);
+      const playersMap = {};
+      playersSnap.forEach((d) => {
+        playersMap[d.id] = d.data();
+      });
+      return {
+        ok: true,
+        meta: metaSnap.exists() ? metaSnap.data() : null,
+        map: mapSnap.exists() ? mapSnap.data() : null,
+        logs: logsSnap.exists() ? logsSnap.data() : { entries: [] },
+        players: playersMap
+      };
+    } catch (err) {
+      return { ok: false, msg: translateFirebaseError(err) };
+    }
+  },
+
+  /**
+   * 개인 행동 저장 (제작, 업그레이드, 충전, 광산 도전, 광물 판매, 칭호 선택 등)
+   * - 트랜잭션으로 meta/season의 seasonResetToken을 대조해 시즌 초기화 직후 옛날 로컬 데이터 덮어쓰기를 원천 차단
+   */
+  async savePlayerState(uid, lordObj, optionalLogEntry, expectedSeasonMeta) {
     if (!uid || !lordObj) return { ok: false, msg: '플레이어 정보가 없습니다.' };
     try {
       const payload = PTE.State.serializePlayerForFirestore(lordObj);
-      await setDoc(playerDocRef(uid), payload);
+      await runTransaction(db, async (tx) => {
+        const metaSnap = await tx.get(metaSeasonRef());
+        const metaData = metaSnap.exists() ? metaSnap.data() : null;
+        checkSeasonTokenMatch(metaData, expectedSeasonMeta);
+
+        const serverSeasonNum = (metaData && metaData.seasonNumber) || 1;
+        const serverToken = (metaData && metaData.seasonResetToken) || 0;
+        payload.seasonNumber = serverSeasonNum;
+        payload.seasonResetToken = serverToken;
+        if (payload.tutorial && typeof payload.tutorial === 'object') {
+          payload.tutorial.seasonNumber = serverSeasonNum;
+          payload.tutorial.resetToken = serverToken;
+        }
+        tx.set(playerDocRef(uid), payload);
+      });
       if (optionalLogEntry) {
         await this.appendContinentLog(optionalLogEntry);
       }
       return { ok: true };
     } catch (err) {
-      return { ok: false, msg: translateFirebaseError(err) };
+      return { ok: false, code: err.gameCode || null, msg: translateFirebaseError(err) };
     }
   },
 
@@ -482,7 +551,7 @@ const FirebaseMP = {
   /**
    * [트랜잭션] 점령지 수비 편성 저장 (world/map + players/{uid})
    */
-  async saveCastleGarrisonTransaction(uid, castleId, newTarget) {
+  async saveCastleGarrisonTransaction(uid, castleId, newTarget, expectedSeasonMeta) {
     const nowMs = Date.now();
     try {
       const res = await runTransaction(db, async (tx) => {
@@ -494,8 +563,11 @@ const FirebaseMP = {
           throw makeGameError('월드 또는 플레이어 정보를 불러올 수 없습니다.');
         }
 
+        const metaData = metaSnap.data();
+        checkSeasonTokenMatch(metaData, expectedSeasonMeta);
+
         const txState = buildTxState(
-          metaSnap.data(),
+          metaData,
           mapSnap.data(),
           { entries: [] },
           { [uid]: playerSnap.data() },
@@ -515,7 +587,7 @@ const FirebaseMP = {
       });
       return res;
     } catch (err) {
-      return { ok: false, msg: translateFirebaseError(err) };
+      return { ok: false, code: err.gameCode || null, msg: translateFirebaseError(err) };
     }
   },
 
@@ -523,7 +595,7 @@ const FirebaseMP = {
    * [트랜잭션] 대륙 공성전 및 성 점령
    * - 상대방 players/{targetUid}의 최신 장비/연구 스펙과 world/map의 수비 병력(경과 회복 반영)을 불러와 정확히 계산
    */
-  async attackCastleTransaction(uid, castleId) {
+  async attackCastleTransaction(uid, castleId, expectedSeasonMeta) {
     const nowMs = Date.now();
     try {
       const res = await runTransaction(db, async (tx) => {
@@ -535,6 +607,9 @@ const FirebaseMP = {
         if (!metaSnap.exists() || !mapSnap.exists() || !atkSnap.exists()) {
           throw makeGameError('월드 또는 플레이어 정보를 찾을 수 없습니다.');
         }
+
+        const metaData = metaSnap.data();
+        checkSeasonTokenMatch(metaData, expectedSeasonMeta);
 
         const mapData = mapSnap.data();
         const targetRt = mapData && mapData.castles ? mapData.castles[castleId] : null;
@@ -551,7 +626,7 @@ const FirebaseMP = {
         }
 
         const txState = buildTxState(
-          metaSnap.data(),
+          metaData,
           mapData,
           logsSnap.exists() ? logsSnap.data() : { entries: [] },
           lordsMap,
@@ -575,7 +650,7 @@ const FirebaseMP = {
       });
       return res;
     } catch (err) {
-      return { ok: false, msg: translateFirebaseError(err) };
+      return { ok: false, code: err.gameCode || null, msg: translateFirebaseError(err) };
     }
   },
 
@@ -776,44 +851,77 @@ const FirebaseMP = {
   },
 
   /**
-   * [트랜잭션] 방장 전용: 테스트 종료 및 시즌 1 깔끔 초기화
-   * - 기존 가입자들의 계정·나라/영주명·본성 위치는 유지
-   * - 모든 자원·장비·광산·연구·중립 성·점수·칭호·명예의 전당을 초기 상태로 리셋
+   * [Firestore Batch] 방장 전용: 시즌 수동 초기화 (2가지 모드)
+   * - mode === 'advance': [🏆 현재 시즌 마감 → 다음 시즌(+1) 즉시 개막]
+   *   (현재 랭킹 1위를 명예의 전당 및 직전 시즌 '제국의 황제'로 기록, seasonNumber + 1, 즉시 개막)
+   * - mode === 'clean': [🔄 기록 없이 현재 시즌 처음부터 깔끔 초기화]
+   *   (기존 명예의 전당 유지 · 새 기록 없이 현재 시즌 번호 또는 시즌 1로 게임 상태만 깔끔 리셋)
+   * - Firestore writeBatch로 meta/season, world/map, world/logs 및 등록된 모든 players/{uid} 문서를 원자적 일괄 초기화
    */
-  async hostResetToSeasonOne(uid) {
+  async hostManualSeasonReset(uid, mode, options) {
     const nowMs = Date.now();
     try {
-      return await runTransaction(db, async (tx) => {
-        const metaSnap = await tx.get(metaSeasonRef());
-        const mapSnap = await tx.get(worldMapRef());
-        if (!metaSnap.exists() || !mapSnap.exists()) throw makeGameError('월드 정보를 찾을 수 없습니다.');
+      const [metaSnap, mapSnap, logsSnap, playersSnap] = await Promise.all([
+        getDoc(metaSeasonRef()),
+        getDoc(worldMapRef()),
+        getDoc(worldLogsRef()),
+        getDocs(playersColRef())
+      ]);
 
-        const metaData = metaSnap.data();
-        if (metaData.hostUid !== uid) throw makeGameError('방장만 시즌 초기화를 실행할 수 있습니다.');
+      if (!metaSnap.exists() || !mapSnap.exists()) {
+        throw makeGameError('월드 정보를 찾을 수 없습니다.');
+      }
 
-        const mapData = mapSnap.data();
-        const uids = collectPlayerUidsFromMap(mapData);
-        const lordsMap = {};
-        for (let i = 0; i < uids.length; i++) {
-          const pSnap = await tx.get(playerDocRef(uids[i]));
-          if (pSnap.exists()) lordsMap[uids[i]] = pSnap.data();
-        }
+      const metaData = metaSnap.data();
+      if (metaData.hostUid !== uid) {
+        throw makeGameError('방장만 시즌 초기화를 실행할 수 있습니다.');
+      }
 
-        const txState = buildTxState(metaData, mapData, { entries: [] }, lordsMap, uid, nowMs);
-        const resetPack = PTE.Engine.buildHostCleanResetToSeasonOne(txState, nowMs);
-
-        tx.set(metaSeasonRef(), stripUndefined(resetPack.meta));
-        tx.set(worldMapRef(), stripUndefined({ castles: resetPack.castles, updatedAtMs: nowMs }));
-        tx.set(worldLogsRef(), stripUndefined({ entries: resetPack.logs, updatedAtMs: nowMs }));
-        Object.keys(resetPack.lords).forEach((pUid) => {
-          tx.set(playerDocRef(pUid), PTE.State.serializePlayerForFirestore(resetPack.lords[pUid]));
-        });
-
-        return { ok: true, msg: resetPack.msg };
+      const mapData = mapSnap.data();
+      const lordsMap = {};
+      playersSnap.forEach((d) => {
+        lordsMap[d.id] = d.data();
       });
+
+      const txState = buildTxState(
+        metaData,
+        mapData,
+        logsSnap.exists() ? logsSnap.data() : { entries: [] },
+        lordsMap,
+        uid,
+        nowMs
+      );
+
+      const resetPack = mode === 'advance'
+        ? PTE.Engine.buildHostAdvanceNextSeason(txState, nowMs)
+        : PTE.Engine.buildHostCleanResetCurrentSeason(txState, nowMs, options || {});
+
+      const batch = writeBatch(db);
+      batch.set(metaSeasonRef(), stripUndefined(resetPack.meta));
+      batch.set(worldMapRef(), stripUndefined({ castles: resetPack.castles, updatedAtMs: nowMs }));
+      batch.set(worldLogsRef(), stripUndefined({ entries: resetPack.logs, updatedAtMs: nowMs }));
+      Object.keys(resetPack.lords).forEach((pUid) => {
+        batch.set(playerDocRef(pUid), PTE.State.serializePlayerForFirestore(resetPack.lords[pUid]));
+      });
+      await batch.commit();
+
+      return {
+        ok: true,
+        mode: mode,
+        seasonNumber: resetPack.seasonNumber,
+        seasonResetToken: resetPack.meta.seasonResetToken,
+        msg: resetPack.msg
+      };
     } catch (err) {
       return { ok: false, msg: translateFirebaseError(err) };
     }
+  },
+
+  async hostResetToSeasonOne(uid) {
+    return this.hostManualSeasonReset(uid, 'clean', {
+      resetToSeasonOne: true,
+      switchToRegularMode: true
+    });
   }
 };
 
