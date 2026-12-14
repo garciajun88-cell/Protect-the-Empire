@@ -18,6 +18,7 @@
   let lastSeenResetNonce = null;
   let lastShownSettlementSeason = null;
   let initialOfflineToastShown = false;
+  let onboardingAutoOpenedForUid = null;
 
   function renderAll() {
     if (!gameState) return;
@@ -26,6 +27,17 @@
     PTE.UI.refreshCraftBatchModal(gameState);
     PTE.UI.refreshHostAdminModal(gameState);
     PTE.UI.refreshSetupModal(gameState);
+    PTE.UI.refreshHelpModal(gameState);
+    PTE.UI.refreshSalvageFilterModal(gameState);
+  }
+
+  async function finalizeHelpModalClose() {
+    PTE.UI.closeHelpModal();
+    const me = gameState ? PTE.Engine.getMyLord(gameState) : null;
+    if (me && me.tutorial && !me.tutorial.introSeen) {
+      PTE.Engine.markTutorialIntroSeen(gameState, gameState.myUid);
+      await persistMyPlayer();
+    }
   }
 
   function presentBattleOutcome(report) {
@@ -45,10 +57,13 @@
     PTE.UI.closeSeasonEndModal();
     PTE.UI.closeTitleSelectModal();
     PTE.UI.closeSalvageConfirmModal();
+    PTE.UI.closeSalvageFilterModal();
     PTE.UI.closeOreSaleModal();
     PTE.UI.closeCraftBatchModal();
     PTE.UI.closeInfoSheet();
+    PTE.UI.clearGuideHighlight();
     PTE.UI.clearAllDefenseDrafts();
+    PTE.UI.uiState.lastAutoSalvageNotice = null;
     PTE.UI.uiState.forgeMineral = 'copper';
     PTE.UI.uiState.selectedCastleId = 'small_0';
   }
@@ -179,6 +194,15 @@
         (gameState.season.isPreseason || gameState.season.status === 'active')
       ) {
         PTE.UI.openTitleSelectModal(gameState);
+      } else if (
+        gameState.worldLoaded &&
+        me.tutorial &&
+        !me.tutorial.introSeen &&
+        onboardingAutoOpenedForUid !== me.uid
+      ) {
+        // 첫 본성 배정 직후 3장 요약 카드 자동 표시
+        onboardingAutoOpenedForUid = me.uid;
+        PTE.UI.openHelpModal(gameState, { tab: 'slides', slideIndex: 0, isFirstJoin: true });
       }
     } else if (myUid) {
       gameState.playerProfile.setupCompleted = false;
@@ -205,6 +229,9 @@
         PTE.UI.openSeasonEndModal(gameState);
       } else if (me.needsLoginTitleChoice && me.pendingTitleChoices) {
         PTE.UI.openTitleSelectModal(gameState);
+      } else if (me.tutorial && !me.tutorial.introSeen && onboardingAutoOpenedForUid !== me.uid) {
+        onboardingAutoOpenedForUid = me.uid;
+        PTE.UI.openHelpModal(gameState, { tab: 'slides', slideIndex: 0, isFirstJoin: true });
       }
     }
   }
@@ -302,7 +329,7 @@
     const isJoinedOrSpectator = gameState.isSpectator || (gameState.playerProfile && gameState.playerProfile.setupCompleted);
     if (!isJoinedOrSpectator) return;
 
-    // 오프시즌 배너 버튼
+    // 오프시즌 배너 · 도움말/요약 카드 · 가이드 바로가기 · 대장간 필터 모달 버튼
     const uiAction = e.target.closest('[data-ui-action]');
     if (uiAction) {
       const act = uiAction.getAttribute('data-ui-action');
@@ -310,6 +337,27 @@
         PTE.UI.openSeasonEndModal(gameState);
       } else if (act === 'open-preselect-title') {
         PTE.UI.openTitleSelectModal(gameState);
+      } else if (act === 'open-help-modal') {
+        PTE.UI.openHelpModal(gameState, { tab: 'slides', slideIndex: 0, isFirstJoin: false });
+      } else if (act === 'help-tab') {
+        PTE.UI.uiState.helpModalTab = uiAction.getAttribute('data-help-tab') || 'slides';
+        PTE.UI.refreshHelpModal(gameState);
+      } else if (act === 'help-slide-prev') {
+        PTE.UI.uiState.helpSlideIndex = Math.max(0, (PTE.UI.uiState.helpSlideIndex || 0) - 1);
+        PTE.UI.refreshHelpModal(gameState);
+      } else if (act === 'help-slide-next') {
+        const maxIdx = Math.max(0, (PTE.Config.ONBOARDING_SLIDES || []).length - 1);
+        PTE.UI.uiState.helpSlideIndex = Math.min(maxIdx, (PTE.UI.uiState.helpSlideIndex || 0) + 1);
+        PTE.UI.refreshHelpModal(gameState);
+      } else if (act === 'help-slide-goto') {
+        PTE.UI.uiState.helpSlideIndex = Number(uiAction.getAttribute('data-slide-idx')) || 0;
+        PTE.UI.refreshHelpModal(gameState);
+      } else if (act === 'help-finish-intro') {
+        await finalizeHelpModalClose();
+      } else if (act === 'guide-jump') {
+        PTE.UI.jumpToGuideMission(gameState, uiAction.getAttribute('data-guide-step'));
+      } else if (act === 'open-salvage-filter') {
+        if (!gameState.isSpectator) PTE.UI.openSalvageFilterModal(gameState);
       }
       return;
     }
@@ -575,6 +623,7 @@
           PTE.UI.uiState.forgeSlot
         );
         if (res.ok) {
+          PTE.UI.markSingleCraftFeedback(res);
           const mwNote = !res.autoSalvaged && res.item.level > 100 ? ' ✨ Lv.101 명품 탄생!' : '';
           PTE.UI.showToast(res.msg + mwNote);
           res.msg = null;
@@ -597,10 +646,21 @@
         }
       } else if (action === 'equip-pending') {
         res = PTE.Engine.equipPendingCraft(gameState);
+        if (res.ok) PTE.UI.uiState.lastAutoSalvageNotice = null;
       } else if (action === 'store-pending') {
         res = PTE.Engine.storePendingCraftToInventory(gameState);
+        if (res.ok) PTE.UI.uiState.lastAutoSalvageNotice = null;
       } else if (action === 'salvage-pending') {
         res = PTE.Engine.salvagePendingCraft(gameState);
+        if (res.ok) PTE.UI.uiState.lastAutoSalvageNotice = null;
+      } else if (action === 'claim-guide-mission') {
+        res = PTE.Engine.claimGuideMissionReward(gameState, myUid, Number(actionEl.getAttribute('data-guide-step')));
+      } else if (action === 'hide-guide-banner') {
+        res = PTE.Engine.setGuideBannerHidden(gameState, myUid, true);
+        if (res.ok) res.msg = '가이드 배너를 숨겼습니다. 상단 [?] 버튼에서 언제든 다시 열 수 있습니다.';
+      } else if (action === 'show-guide-banner') {
+        res = PTE.Engine.setGuideBannerHidden(gameState, myUid, false);
+        if (res.ok) res.msg = '📌 상단 초보자 가이드 배너를 다시 표시했습니다.';
       } else if (action === 'equip-inv-item') {
         res = PTE.Engine.equipInventoryItem(gameState, actionEl.getAttribute('data-item-id'));
       } else if (action === 'salvage-inv-item') {
@@ -843,6 +903,35 @@
       });
     }
 
+    // 초반 10초 요약 카드 & 가이드 미션 도움말 모달 닫기
+    const closeHelpBtn = document.getElementById('btn-close-help-modal');
+    const helpBackdrop = document.getElementById('help-onboarding-modal');
+    if (closeHelpBtn) {
+      closeHelpBtn.addEventListener('click', function () { finalizeHelpModalClose(); });
+    }
+    if (helpBackdrop) {
+      helpBackdrop.addEventListener('click', function (ev) {
+        if (ev.target === helpBackdrop) finalizeHelpModalClose();
+      });
+    }
+
+    // 대장간 자동정리 보호 필터 설정 모달 닫기
+    const closeSalvageFilterBtn = document.getElementById('btn-close-salvage-filter');
+    const confirmSalvageFilterBtn = document.getElementById('btn-confirm-salvage-filter');
+    const salvageFilterBackdrop = document.getElementById('salvage-filter-modal');
+    if (closeSalvageFilterBtn) closeSalvageFilterBtn.addEventListener('click', PTE.UI.closeSalvageFilterModal);
+    if (confirmSalvageFilterBtn) {
+      confirmSalvageFilterBtn.addEventListener('click', function () {
+        PTE.UI.closeSalvageFilterModal();
+        PTE.UI.showToast('✓ 자동정리 보호 필터 설정이 저장되었습니다.');
+      });
+    }
+    if (salvageFilterBackdrop) {
+      salvageFilterBackdrop.addEventListener('click', function (ev) {
+        if (ev.target === salvageFilterBackdrop) PTE.UI.closeSalvageFilterModal();
+      });
+    }
+
     // 인벤토리 일괄 분해 확인 모달 버튼
     const closeSalvageConfirmBtn = document.getElementById('btn-close-salvage-confirm');
     const cancelSalvageConfirmBtn = document.getElementById('btn-cancel-salvage-confirm');
@@ -1037,6 +1126,7 @@
     lastSeenResetNonce = null;
     lastShownSettlementSeason = null;
     initialOfflineToastShown = false;
+    onboardingAutoOpenedForUid = null;
 
     if (!user) {
       PTE.Firebase.stopWorldSync();

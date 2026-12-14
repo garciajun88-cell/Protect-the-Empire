@@ -21,7 +21,14 @@
     pendingSalvageMode: null,
     mapZoom: null,
     authMode: 'login',
-    selectedSetupCapitalId: 'auto'
+    selectedSetupCapitalId: 'auto',
+    helpModalTab: 'slides',
+    helpSlideIndex: 0,
+    helpIsFirstJoin: false,
+    lastCraftFlashAt: 0,
+    lastCraftFlashId: null,
+    lastAutoSalvageNotice: null,
+    guideHighlightTimer: null
   };
 
   function isMobileViewport() {
@@ -531,6 +538,17 @@
     }
 
     renderOffseasonBanner(state);
+    renderGuideMissionBanner(state);
+
+    const helpBtn = document.getElementById('btn-open-help-modal');
+    if (helpBtn) {
+      let hasReadyGuide = false;
+      if (player && !isSpectator) {
+        const gStatus = PTE.Engine.getGuideMissionStatus(state, player.id);
+        hasReadyGuide = !gStatus.completedAll && gStatus.guideHidden && !!(gStatus.currentMission && gStatus.currentMission.canClaim);
+      }
+      helpBtn.classList.toggle('has-claim-dot', hasReadyGuide);
+    }
 
     const animOn = !!(state.settings && state.settings.showBattleAnim);
     const hudAnimCb = document.getElementById('hud-toggle-anim');
@@ -674,6 +692,263 @@
   }
 
   // ========================
+  // 1-2. 6단계 초보자 가이드 미션 배너 & 3장 요약 카드 / 도움말 모달
+  // ========================
+
+  function renderGuideMissionBanner(state) {
+    const banner = document.getElementById('guide-mission-banner');
+    if (!banner) return;
+    const player = PTE.Engine.getMyLord(state);
+    if (!state || !state.worldLoaded || state.isSpectator || !player) {
+      banner.classList.add('hidden');
+      banner.classList.remove('is-claimable');
+      return;
+    }
+
+    const status = PTE.Engine.getGuideMissionStatus(state, player.id);
+    if (status.completedAll || status.guideHidden || !status.currentMission) {
+      banner.classList.add('hidden');
+      banner.classList.remove('is-claimable');
+      return;
+    }
+
+    const cur = status.currentMission;
+    banner.classList.toggle('is-claimable', !!cur.canClaim);
+    banner.innerHTML =
+      '<div class="guide-banner-main">' +
+        '<span class="guide-step-pill">🎯 가이드 ' + cur.step + '/' + status.totalSteps + '</span>' +
+        '<span class="guide-mission-text">' + escapeHtml(cur.title) + '</span>' +
+        '<span class="guide-reward-chip">🎁 ' + escapeHtml(cur.rewardText) + '</span>' +
+      '</div>' +
+      '<div class="guide-banner-actions">' +
+        (cur.canClaim
+          ? '<button type="button" class="btn btn-emerald btn-xs guide-claim-btn" data-action="claim-guide-mission" data-guide-step="' + cur.step + '">🎁 보상 받기</button>'
+          : '<button type="button" class="btn btn-gold btn-xs" data-ui-action="guide-jump" data-guide-step="' + cur.step + '">바로가기 ↗</button>') +
+        '<button type="button" class="btn btn-xs guide-hide-btn" data-action="hide-guide-banner" title="숨기기 (상단 [?]에서 다시 열 수 있습니다)">숨기기</button>' +
+      '</div>';
+    banner.classList.remove('hidden');
+  }
+
+  function clearGuideHighlight() {
+    if (uiState.guideHighlightTimer) {
+      global.clearTimeout(uiState.guideHighlightTimer);
+      uiState.guideHighlightTimer = null;
+    }
+    document.querySelectorAll('.guide-target-highlight').forEach(function (el) {
+      el.classList.remove('guide-target-highlight');
+    });
+  }
+
+  function applyGuideHighlight(selector) {
+    clearGuideHighlight();
+    if (!selector) return;
+    global.setTimeout(function () {
+      const selectors = selector.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      let target = null;
+      for (let i = 0; i < selectors.length; i++) {
+        const list = document.querySelectorAll(selectors[i]);
+        for (let j = 0; j < list.length; j++) {
+          const cand = list[j];
+          if (cand && cand.offsetParent !== null) {
+            target = cand;
+            break;
+          }
+        }
+        if (target) break;
+      }
+      if (!target) return;
+      target.classList.add('guide-target-highlight');
+      if (typeof target.scrollIntoView === 'function') {
+        try {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } catch (e) { /* ignore */ }
+      }
+      uiState.guideHighlightTimer = global.setTimeout(clearGuideHighlight, 4500);
+    }, 80);
+  }
+
+  function jumpToGuideMission(state, stepNum) {
+    const step = Number(stepNum);
+    const mDef = (PTE.Config.GUIDE_MISSIONS || []).find(function (m) { return m.step === step; });
+    if (!mDef) return;
+
+    closeHelpModal();
+    const player = PTE.Engine.getMyLord(state);
+
+    if (step === 1 || step === 2) {
+      uiState.forgeMineral = 'copper';
+      switchTab('forge', state);
+    } else if (step === 3) {
+      switchTab('mine', state);
+    } else if (step === 4) {
+      uiState.researchCategory = mDef.researchCategory || 'resource';
+      switchTab('research', state);
+    } else if (step === 5) {
+      const starter = PTE.Engine.getStarterSmallCastleForLord(state, player);
+      if (starter) {
+        uiState.selectedCastleId = starter.id;
+      }
+      switchTab('map', state);
+      if (starter && isMobileViewport()) {
+        openCastleInfoSheet(state, starter.id);
+      }
+    } else if (step === 6) {
+      if (player) {
+        const owned = PTE.Engine.getLordOwnedCaptureableCastles(state, player.id);
+        if (owned.length > 0) {
+          uiState.focusedDefenseCastleId = owned[0].id;
+        }
+      }
+      switchTab('defense', state);
+    } else {
+      switchTab(mDef.targetTab || 'map', state);
+    }
+
+    applyGuideHighlight(mDef.highlightSelector);
+  }
+
+  function renderHelpModal(state) {
+    const titleEl = document.getElementById('help-modal-title');
+    const bodyEl = document.getElementById('help-modal-body');
+    const footerEl = document.getElementById('help-modal-footer');
+    if (!bodyEl || !footerEl) return;
+
+    const player = PTE.Engine.getMyLord(state);
+    const gStatus = player ? PTE.Engine.getGuideMissionStatus(state, player.id) : null;
+    const activeTab = uiState.helpModalTab === 'missions' ? 'missions' : 'slides';
+    const slides = PTE.Config.ONBOARDING_SLIDES || [];
+    const slideIdx = Math.max(0, Math.min(slides.length - 1, uiState.helpSlideIndex || 0));
+    uiState.helpSlideIndex = slideIdx;
+
+    if (titleEl) {
+      titleEl.textContent = uiState.helpIsFirstJoin && activeTab === 'slides'
+        ? '⚜ 건국 축하! 10초 핵심 가이드'
+        : '📖 대륙 정복 가이드 · 도움말';
+    }
+
+    const missionTabLabel = gStatus
+      ? ('🎯 가이드 미션 (' + gStatus.claimedCount + '/' + gStatus.totalSteps + ')')
+      : '🎯 가이드 미션';
+
+    let html =
+      '<div class="help-mode-tabs">' +
+        '<button type="button" class="help-mode-tab ' + (activeTab === 'slides' ? 'active' : '') + '" data-ui-action="help-tab" data-help-tab="slides">📖 10초 요약 (3장)</button>' +
+        '<button type="button" class="help-mode-tab ' + (activeTab === 'missions' ? 'active' : '') + '" data-ui-action="help-tab" data-help-tab="missions">' + missionTabLabel + '</button>' +
+      '</div>';
+
+    if (activeTab === 'slides') {
+      const sl = slides[slideIdx] || slides[0];
+      let dotsHtml = '';
+      slides.forEach(function (s, idx) {
+        dotsHtml +=
+          '<button type="button" class="help-slide-dot ' + (idx === slideIdx ? 'active' : '') + '" data-ui-action="help-slide-goto" data-slide-idx="' + idx + '">' +
+            s.badge +
+          '</button>';
+      });
+
+      const bulletsHtml = (sl.bullets || []).map(function (b) {
+        return '<li class="help-slide-bullet">' + b + '</li>';
+      }).join('');
+
+      html +=
+        '<div class="help-slide-dots">' + dotsHtml + '</div>' +
+        '<div class="help-slide-card">' +
+          '<div class="help-slide-head">' +
+            '<div class="help-slide-icon">' + sl.icon + '</div>' +
+            '<div>' +
+              '<span class="badge badge-gold">' + sl.badge + ' · ' + (slideIdx + 1) + ' / ' + slides.length + '</span>' +
+              '<h3 class="help-slide-title">' + escapeHtml(sl.title) + '</h3>' +
+            '</div>' +
+          '</div>' +
+          '<p class="help-slide-summary">' + escapeHtml(sl.summary) + '</p>' +
+          '<ul class="help-slide-bullets">' + bulletsHtml + '</ul>' +
+        '</div>';
+
+      const isLast = slideIdx >= slides.length - 1;
+      footerEl.innerHTML =
+        '<div class="help-slide-footer">' +
+          '<button type="button" class="btn btn-sm" data-ui-action="help-slide-prev" ' + (slideIdx <= 0 ? 'disabled' : '') + '>← 이전</button>' +
+          '<span class="text-sub" style="font-size:12px;">' + (slideIdx + 1) + ' / ' + slides.length + '</span>' +
+          (isLast
+            ? '<button type="button" class="btn btn-gold" data-ui-action="help-finish-intro">⚔️ 대륙 정복 시작하기</button>'
+            : '<button type="button" class="btn btn-gold btn-sm" data-ui-action="help-slide-next">다음 →</button>') +
+        '</div>';
+    } else {
+      if (!player || !gStatus) {
+        html += '<div class="info-box" style="text-align:center;">제국 건국 후 6단계 초보자 가이드 미션과 보상을 이용할 수 있습니다.</div>';
+      } else {
+        html +=
+          '<div class="help-mission-head">' +
+            '<div>' +
+              '<b class="text-gold">🎯 초보자 가이드 진행도: ' + gStatus.claimedCount + ' / ' + gStatus.totalSteps + '</b>' +
+              '<div class="text-sub" style="font-size:11.5px;margin-top:2px;">' +
+                (gStatus.completedAll
+                  ? '🎉 모든 가이드 미션을 완료했습니다!'
+                  : '이미 조건을 달성한 단계도 즉시 보상을 수령할 수 있습니다.') +
+              '</div>' +
+            '</div>' +
+            (!gStatus.completedAll && gStatus.guideHidden
+              ? '<button type="button" class="btn btn-gold btn-xs" data-action="show-guide-banner">📌 상단 배너 다시 켜기</button>'
+              : '') +
+          '</div>' +
+          '<div class="help-mission-list">';
+
+        gStatus.steps.forEach(function (st) {
+          let actHtml = '';
+          if (st.isClaimed) {
+            actHtml = '<span class="badge badge-emerald">✓ 수령 완료</span>';
+          } else if (st.canClaim) {
+            actHtml = '<button type="button" class="btn btn-emerald btn-xs" data-action="claim-guide-mission" data-guide-step="' + st.step + '">🎁 보상 받기</button>';
+          } else {
+            actHtml = '<button type="button" class="btn btn-gold btn-xs" data-ui-action="guide-jump" data-guide-step="' + st.step + '">바로가기 ↗</button>';
+          }
+
+          html +=
+            '<div class="help-mission-item ' + (st.isClaimed ? 'is-done' : (st.canClaim ? 'is-ready' : '')) + '">' +
+              '<div class="help-mission-info">' +
+                '<div class="help-mission-row-title">' +
+                  '<span class="badge ' + (st.isClaimed ? 'badge-emerald' : 'badge-gold') + '">' + st.step + '단계</span> ' +
+                  '<b>' + escapeHtml(st.title) + '</b>' +
+                '</div>' +
+                '<div class="text-sub" style="font-size:11.5px;margin-top:3px;">보상: <span class="text-gold">' + escapeHtml(st.rewardText) + '</span></div>' +
+              '</div>' +
+              '<div class="help-mission-act">' + actHtml + '</div>' +
+            '</div>';
+        });
+        html += '</div>';
+      }
+
+      footerEl.innerHTML =
+        '<button type="button" class="btn btn-gold" data-ui-action="help-finish-intro" style="width:100%;">확인 · 닫기</button>';
+    }
+
+    bodyEl.innerHTML = html;
+  }
+
+  function openHelpModal(state, opts) {
+    const o = opts || {};
+    uiState.helpModalTab = o.tab || 'slides';
+    uiState.helpSlideIndex = typeof o.slideIndex === 'number' ? o.slideIndex : 0;
+    uiState.helpIsFirstJoin = !!o.isFirstJoin;
+    renderHelpModal(state);
+    const modal = document.getElementById('help-onboarding-modal');
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function refreshHelpModal(state) {
+    const modal = document.getElementById('help-onboarding-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderHelpModal(state);
+    }
+  }
+
+  function closeHelpModal() {
+    const modal = document.getElementById('help-onboarding-modal');
+    if (modal) modal.classList.add('hidden');
+    uiState.helpIsFirstJoin = false;
+  }
+
+  // ========================
   // 2. 탭 1: 대륙 지도 (황금 본성 + 도전자 불꽃 + 확장 랭킹판)
   // ========================
 
@@ -739,9 +1014,10 @@
           '<circle class="castle-body" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + r + '" fill="' + fillColor + '" stroke="#f5d276" stroke-width="2.2" />' +
           '<text x="' + cfg.x + '" y="' + (cfg.y + 5) + '" text-anchor="middle" font-size="13">👑</text>';
       } else {
+        const isNeutralStarter = !owner && !!cfg.isStarterSmall;
         shapeSvg =
-          '<circle class="castle-body" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + r + '" fill="' + fillColor + '" stroke="#cbd5e1" stroke-width="1.4" />' +
-          '<text x="' + cfg.x + '" y="' + (cfg.y + 4) + '" text-anchor="middle" font-size="10">🏯</text>';
+          '<circle class="castle-body" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + r + '" fill="' + fillColor + '" stroke="' + (isNeutralStarter ? '#6ee7b7' : '#cbd5e1') + '" stroke-width="' + (isNeutralStarter ? '2.2' : '1.4') + '" />' +
+          '<text x="' + cfg.x + '" y="' + (cfg.y + 4) + '" text-anchor="middle" font-size="10">' + (isNeutralStarter ? '🌱' : '🏯') + '</text>';
       }
 
       // '제국에 도전한 자' 불꽃/깃발 + 성벽 보호막 표시
@@ -928,9 +1204,12 @@
 
       defenderHtml =
         '<div class="info-box" style="margin-top:8px;">' +
-          '<div class="info-label" style="display:flex;justify-content:space-between;">' +
+          '<div class="info-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
             '<span>수비군: ' + escapeHtml(defSide.name) + '</span>' + ratioTag +
           '</div>' +
+          (defSide.isNeutral && selectedCfg.isStarterSmall
+            ? '<div style="font-size:11.5px;color:var(--emerald);margin:4px 0 2px;">🌱 초반 입문 소형 성 · 구리 초반 장비 3~4부위로 1회 공격 점령 가능!</div>'
+            : '') +
           '<div class="info-value">예상 전투력: <span class="text-crimson">' + fmt(defPower) + '</span>' +
             (player ? ' <span class="text-sub" style="font-size:12px;">(내 전투력 ' + fmt(playerPower) + ')</span>' : '') +
           '</div>' +
@@ -1013,6 +1292,7 @@
           '<div class="map-legend">' +
             '<span class="legend-item">🏰 본성 (점령 불가)</span>' +
             '<span class="legend-item">🔒 빈 본성 (입장 대기·불가침)</span>' +
+            '<span class="legend-item">🌱 입문 소형 성 (초반 추천)</span>' +
             '<span class="legend-item">🏯 소형 성 (10점/시)</span>' +
             '<span class="legend-item">👑 대형 성 (30점/시)</span>' +
             '<span class="legend-item">🔥🚩 제국에 도전한 자 (세금 2배)</span>' +
@@ -1034,7 +1314,10 @@
           '<div class="panel panel-gold">' +
             '<h3 class="panel-title">' +
               '<span>' + escapeHtml(selectedName) + '</span>' +
-              '<span class="badge badge-gold">' + (isEmptyCap ? '빈 본성' : typeInfo.label) + '</span>' +
+              '<span style="display:flex;align-items:center;gap:5px;">' +
+                (!owner && selectedCfg.isStarterSmall ? '<span class="badge badge-emerald">🌱 입문 추천</span>' : '') +
+                '<span class="badge badge-gold">' + (isEmptyCap ? '빈 본성' : typeInfo.label) + '</span>' +
+              '</span>' +
             '</h3>' +
             '<div class="castle-info-grid">' +
               '<div class="info-box">' +
@@ -1863,95 +2146,112 @@
     const autoCfg = PTE.Engine.getAutoSalvageSettings(state);
     const inv = Array.isArray(player.inventory) ? player.inventory : [];
 
-    // 8종 부가옵션 보호 필터 체크박스
-    let subFilterHtml = '';
+    // 보호 옵션 개수 집계 (8종 부가옵션 체크 수 + 2줄 보호 ON 여부)
+    let protectedSubCount = 0;
     PTE.Config.SUB_OPTION_KEYS.forEach(function (subKey) {
-      const def = PTE.Config.SUB_OPTIONS[subKey];
-      const checked = !!(autoCfg.protectedSubOptions && autoCfg.protectedSubOptions[subKey]);
-      subFilterHtml +=
-        '<label class="protect-chip ' + (checked ? 'checked' : '') + '">' +
-          '<input type="checkbox" data-toggle-protect-sub="' + subKey + '" ' + (checked ? 'checked' : '') + ' />' +
-          '<span>' + def.name + '</span>' +
-        '</label>';
+      if (autoCfg.protectedSubOptions && autoCfg.protectedSubOptions[subKey]) {
+        protectedSubCount += 1;
+      }
     });
+    const totalProtectedCount = protectedSubCount + (autoCfg.protectTwoSubOptions ? 1 : 0);
 
-    const autoSalvagePanelHtml =
-      '<div class="auto-salvage-panel">' +
-        '<div class="auto-salvage-head">' +
-          '<div>' +
-            '<b class="text-gold" style="font-size:13.5px;">🧹 하위 장비 자동 정리 설정</b>' +
-            '<div class="text-sub" style="font-size:11.5px;margin-top:2px;">동일 병종·부위 현재 장착 장비보다 기본 전투력(점수)이 낮은 장비를 자동 분해 (광석 ' + salvagePct + '% 환급)</div>' +
-          '</div>' +
-          '<div class="auto-salvage-controls">' +
-            '<label class="anim-switch" title="제작 시 보호 필터에 해당하지 않는 하위 장비를 자동으로 분해·환급">' +
-              '<input type="checkbox" data-toggle-auto-salvage ' + (autoCfg.enabled ? 'checked' : '') + ' />' +
-              '<span class="anim-switch-slider"></span>' +
-              '<span class="anim-switch-label">자동 정리 ' + (autoCfg.enabled ? 'ON' : 'OFF') + '</span>' +
-            '</label>' +
-            '<button type="button" class="btn btn-sm" data-action="clean-inventory" ' + (inv.length === 0 || isOffseason ? 'disabled' : '') + '>' +
-              '🧹 인벤토리 하위 장비 일괄 정리 (' + inv.length + ')' +
-            '</button>' +
-          '</div>' +
-        '</div>' +
-        '<div class="protect-two-row">' +
-          '<label class="protect-check-label">' +
-            '<input type="checkbox" data-toggle-protect-two ' + (autoCfg.protectTwoSubOptions ? 'checked' : '') + ' />' +
-            '<span><b>🛡️ 부가옵션 2줄 장비 무조건 보호</b> <small class="text-sub">(기본 전투력이 낮아도 자동 정리 제외)</small></span>' +
-          '</label>' +
-          '<span class="badge badge-protected">원하는 부가옵션 보호 필터</span>' +
-        '</div>' +
-        '<div class="protect-filter-grid">' + subFilterHtml + '</div>' +
+    // ③ 1줄짜리 컴팩트 자동정리 요약 바
+    const autoSalvageCompactBarHtml =
+      '<div class="auto-salvage-compact-bar">' +
+        '<label class="compact-autosalvage-toggle" title="제작 시 보호 필터 외 하위 장비 자동 분해·환급 (' + salvagePct + '%)">' +
+          '<input type="checkbox" data-toggle-auto-salvage ' + (autoCfg.enabled ? 'checked' : '') + ' />' +
+          '<span class="compact-toggle-track"><span class="compact-toggle-thumb"></span></span>' +
+          '<span class="compact-toggle-text">⚙️ 자동정리 <b class="' + (autoCfg.enabled ? 'text-emerald' : 'text-muted') + '">' + (autoCfg.enabled ? 'ON' : 'OFF') + '</b></span>' +
+        '</label>' +
+        '<span class="compact-bar-divider" aria-hidden="true">|</span>' +
+        '<span class="compact-protect-count" title="부가옵션 2줄 보호 ' + (autoCfg.protectTwoSubOptions ? 'ON' : 'OFF') + ' · 개별 부가옵션 ' + protectedSubCount + '종">' +
+          '🛡️ 보호 옵션 <b class="text-gold">' + totalProtectedCount + '개</b>' +
+        '</span>' +
+        '<button type="button" class="btn btn-sm compact-filter-btn" data-ui-action="open-salvage-filter">필터 설정</button>' +
       '</div>';
 
-    let compareHtml = '';
+    // ④ [방금 제작된 장비] 결과 카드 영역 (버튼 바로 아래에 항상 고정 배치)
+    const nowMs = Date.now();
     const pending = state.pendingCraft;
+    let latestCraftHtml = '';
+
     if (pending) {
       const pUnitCfg = PTE.Config.UNIT_TYPES[pending.unitId];
+      const pSlotCfg = PTE.Config.EQUIP_SLOTS.find(function (s) { return s.id === pending.slotId; });
+      const pSlotLabel = pending.slotId === 'sub' ? pUnitCfg.subSlotName : (pSlotCfg ? pSlotCfg.name : pending.slotId);
       const curItem = player.equipment[pending.unitId][pending.slotId];
       const evalPending = PTE.Engine.evaluateItemAgainstEquipped(player, pending, autoCfg);
       const curUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId);
       const nextUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId, pending);
       const powerDiff = nextUnitStats.unitPower - curUnitStats.unitPower;
       const diffBadge =
-        powerDiff > 0 ? '<span class="badge badge-emerald">▲ 전투력 +' + fmt(powerDiff) + '</span>' :
-        powerDiff < 0 ? '<span class="badge badge-crimson">▼ 전투력 ' + fmt(powerDiff) + '</span>' :
-                        '<span class="badge">변화 없음</span>';
+        powerDiff > 0 ? '<span class="badge badge-emerald craft-delta-badge">▲ 전투력 +' + fmt(powerDiff) + '</span>' :
+        powerDiff < 0 ? '<span class="badge badge-crimson craft-delta-badge">▼ 전투력 ' + fmt(powerDiff) + '</span>' :
+                        '<span class="badge craft-delta-badge">━ 변화 없음</span>';
       const protectBadge = evalPending.isProtected
-        ? ' <span class="badge badge-protected">🛡️ 보호됨 (' + escapeHtml(evalPending.protectionReasons.join(', ')) + ')</span>'
+        ? '<span class="badge badge-protected">🛡️ 보호됨 (' + escapeHtml(evalPending.protectionReasons.join(', ')) + ')</span>'
         : '';
+      const isFlash = uiState.lastCraftFlashId === pending.id && (nowMs - uiState.lastCraftFlashAt) < 1800;
+
+      const curCompareStrip = curItem
+        ? '<div class="latest-craft-compare-strip">' +
+            '<span class="text-sub">현재 장착:</span> ' +
+            '<b style="color:' + mineralColor(curItem.mineral) + '">' + curItem.name + ' Lv.' + curItem.level + '</b> ' +
+            '<span class="text-sub">(' + formatMainStats(curItem.mainStats) + ')</span>' +
+          '</div>'
+        : '<div class="latest-craft-compare-strip text-emerald">✨ 현재 빈 슬롯입니다 — 바로 장착하면 즉시 전투력이 상승합니다!</div>';
 
       const defDiffLine = pending.unitId === 'cavalry' && pending.slotId === 'sub'
         ? '<div class="text-gold" style="font-size:11.5px;margin-top:4px;">예상 피해 감소율: ' + curUnitStats.estDefReductionPct + '% → <b>' + nextUnitStats.estDefReductionPct + '%</b></div>'
         : '';
 
-      compareHtml =
-        '<div class="panel panel-gold" style="margin-top:14px;">' +
-          '<h3 class="panel-title"><span>✨ 신규 제작 장비 비교 (' + pUnitCfg.icon + ' ' + pUnitCfg.name + ')</span><span>' + diffBadge + protectBadge + '</span></h3>' +
-          '<div class="compare-box">' +
-            '<div class="compare-card">' +
-              '<div class="info-label">현재 장착 장비' + (curItem ? ' (기본 점수 ' + fmt(evalPending.equippedBaseScore) + ')' : '') + '</div>' +
-              (curItem
-                ? '<div class="slot-item-name" style="color:' + mineralColor(curItem.mineral) + '">' + curItem.name + ' Lv.' + curItem.level + '</div>' +
-                  '<div class="slot-stat-line">' + formatMainStats(curItem.mainStats) + '</div>' +
-                  (curItem.subOptions.length
-                    ? curItem.subOptions.map(function (o) { return '<div class="slot-sub-line">• ' + formatSubOption(o) + '</div>'; }).join('')
-                    : '<div class="text-muted" style="font-size:11.5px;">부가옵션 없음</div>')
-                : '<div class="text-muted" style="margin-top:8px;">비어 있음</div>') +
-            '</div>' +
-            '<div class="compare-card new-item">' +
-              '<div class="info-label text-gold">신규 제작 장비 (기본 점수 ' + fmt(evalPending.itemBaseScore) + ')' + (pending.level > 100 ? ' <span class="badge badge-masterwork">✨ Lv.101 명품!</span>' : '') + '</div>' +
-              '<div class="slot-item-name" style="color:' + mineralColor(pending.mineral) + '">' + pending.name + ' Lv.' + pending.level + '</div>' +
-              '<div class="slot-stat-line">' + formatMainStats(pending.mainStats) + '</div>' +
-              (pending.subOptions.length
-                ? pending.subOptions.map(function (o) { return '<div class="slot-sub-line">• ' + formatSubOption(o) + '</div>'; }).join('')
-                : '<div class="text-muted" style="font-size:11.5px;">부가옵션 없음</div>') +
-              defDiffLine +
-            '</div>' +
+      latestCraftHtml =
+        '<div class="latest-craft-card has-item ' + (isFlash ? 'craft-flash-anim' : '') + '" id="forge-latest-craft-card">' +
+          '<div class="latest-craft-head">' +
+            '<div class="latest-craft-title">✨ 방금 제작된 장비 <small class="text-sub">(' + pUnitCfg.icon + ' ' + pUnitCfg.name + ' · ' + pSlotLabel + ')</small></div>' +
+            '<div class="latest-craft-badges">' + diffBadge + protectBadge + '</div>' +
           '</div>' +
-          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-            '<button class="btn btn-gold" data-action="equip-pending" style="flex:1.2;">✓ 장착하기</button>' +
-            '<button class="btn btn-sm" data-action="store-pending" style="flex:0.8;">🎒 인벤토리 보관</button>' +
-            '<button class="btn" data-action="salvage-pending" style="flex:1;">♻️ 분해 (' + salvagePct + '% 환급)</button>' +
+          '<div class="latest-craft-body">' +
+            '<div class="latest-craft-name-row">' +
+              '<span class="slot-item-name" style="color:' + mineralColor(pending.mineral) + ';font-size:15px;">' + pending.name + ' Lv.' + pending.level + '</span>' +
+              (pending.level > 100 ? '<span class="badge badge-masterwork">✨ Lv.101 명품!</span>' : '') +
+            '</div>' +
+            '<div class="slot-stat-line" style="font-size:13px;margin:4px 0;">' + formatMainStats(pending.mainStats) + '</div>' +
+            (pending.subOptions && pending.subOptions.length
+              ? '<div class="latest-craft-subs">' + pending.subOptions.map(function (o) { return '<span class="slot-sub-pill">• ' + formatSubOption(o) + '</span>'; }).join('') + '</div>'
+              : '<div class="text-muted" style="font-size:11.5px;">부가옵션 없음</div>') +
+            defDiffLine +
+            curCompareStrip +
+          '</div>' +
+          '<div class="latest-craft-actions">' +
+            '<button type="button" class="btn btn-gold" data-action="equip-pending" style="flex:1.4;" ' + (isOffseason ? 'disabled' : '') + '>✓ 바로 장착</button>' +
+            '<button type="button" class="btn btn-crimson" data-action="salvage-pending" style="flex:1;" ' + (isOffseason ? 'disabled' : '') + '>♻️ 분해 (' + salvagePct + '%)</button>' +
+            '<button type="button" class="btn btn-sm" data-action="store-pending" style="flex:0.75;">🎒 보관</button>' +
+          '</div>' +
+        '</div>';
+    } else if (uiState.lastAutoSalvageNotice && uiState.lastAutoSalvageNotice.item) {
+      const notice = uiState.lastAutoSalvageNotice;
+      const nItem = notice.item;
+      const nUnit = PTE.Config.UNIT_TYPES[nItem.unitId];
+      const isFlash = (nowMs - notice.at) < 1800;
+      const pDelta = notice.unitPowerDelta || 0;
+      latestCraftHtml =
+        '<div class="latest-craft-card is-auto-salvaged ' + (isFlash ? 'craft-flash-anim' : '') + '" id="forge-latest-craft-card">' +
+          '<div class="latest-craft-head">' +
+            '<div class="latest-craft-title">♻️ 방금 제작된 장비 (자동 정리됨)</div>' +
+            '<span class="badge badge-crimson craft-delta-badge">▼ 전투력 ' + fmt(pDelta) + '</span>' +
+          '</div>' +
+          '<div class="latest-craft-body" style="font-size:12.5px;">' +
+            '<span style="color:' + mineralColor(nItem.mineral) + ';font-weight:700;">' + (nUnit ? nUnit.icon + ' ' : '') + nItem.name + ' Lv.' + nItem.level + '</span> ' +
+            '<span class="text-sub">(' + formatMainStats(nItem.mainStats) + ')</span><br/>' +
+            '<span class="text-emerald">하위 장비 자동 분해 완료 → ' + escapeHtml(notice.mineralName) + ' 광석 <b>+' + fmt(notice.refundOre) + '개</b> 환급 (' + notice.refundPct + '%)</span>' +
+          '</div>' +
+        '</div>';
+    } else {
+      latestCraftHtml =
+        '<div class="latest-craft-card is-empty" id="forge-latest-craft-card">' +
+          '<div class="latest-craft-empty-text">' +
+            '⚒️ <b>방금 제작된 장비</b> — 위 <b>[1회 제작]</b>을 누르면 결과와 전투력 증감(▲/▼), [바로 장착]/[분해] 버튼이 이곳에 바로 표시됩니다.' +
           '</div>' +
         '</div>';
     }
@@ -2115,9 +2415,9 @@
                 batchBtnLabel +
               '</button>' +
             '</div>' +
-            autoSalvagePanelHtml +
+            autoSalvageCompactBarHtml +
+            latestCraftHtml +
           '</div>' +
-          compareHtml +
           inventoryHtml +
         '</div>' +
 
@@ -2193,7 +2493,7 @@
       const nextText = isMax ? 'MAX' : (cfg.effectFormatter ? cfg.effectFormatter(lv + 1) : ('+' + ((lv + 1) * cfg.bonusPerLevel) + cfg.unit));
 
       cardsHtml +=
-        '<div class="panel panel-gold research-card">' +
+        '<div class="panel panel-gold research-card" data-research-card="' + rId + '">' +
           '<div>' +
             '<h3 class="panel-title">' +
               '<span>' + cfg.icon + ' ' + cfg.name + '</span>' +
@@ -2982,6 +3282,95 @@
     uiState.pendingSalvageMode = null;
   }
 
+  function renderSalvageFilterModalBody(state) {
+    const body = document.getElementById('salvage-filter-body');
+    const player = PTE.Engine.getMyLord(state);
+    if (!body || !player) return;
+
+    const autoCfg = PTE.Engine.getAutoSalvageSettings(state);
+    const salvagePct = Math.round(PTE.Engine.getSalvageRefundRate(player) * 100);
+    const inv = Array.isArray(player.inventory) ? player.inventory : [];
+    const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+
+    let subFilterHtml = '';
+    PTE.Config.SUB_OPTION_KEYS.forEach(function (subKey) {
+      const def = PTE.Config.SUB_OPTIONS[subKey];
+      const checked = !!(autoCfg.protectedSubOptions && autoCfg.protectedSubOptions[subKey]);
+      subFilterHtml +=
+        '<label class="protect-chip ' + (checked ? 'checked' : '') + '">' +
+          '<input type="checkbox" data-toggle-protect-sub="' + subKey + '" ' + (checked ? 'checked' : '') + ' />' +
+          '<span>' + def.name + '</span>' +
+        '</label>';
+    });
+
+    body.innerHTML =
+      '<div class="info-box" style="margin-bottom:12px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">' +
+          '<div>' +
+            '<b class="text-gold" style="font-size:13.5px;">🧹 하위 장비 자동 정리</b>' +
+            '<div class="text-sub" style="font-size:11.5px;margin-top:2px;">장착 장비보다 기본 전투력이 낮은 장비를 자동 분해 · 광석 <b>' + salvagePct + '%</b> 환급</div>' +
+          '</div>' +
+          '<label class="compact-autosalvage-toggle">' +
+            '<input type="checkbox" data-toggle-auto-salvage ' + (autoCfg.enabled ? 'checked' : '') + ' />' +
+            '<span class="compact-toggle-track"><span class="compact-toggle-thumb"></span></span>' +
+            '<span class="compact-toggle-text"><b>' + (autoCfg.enabled ? 'ON' : 'OFF') + '</b></span>' +
+          '</label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="protect-two-row">' +
+        '<label class="protect-check-label">' +
+          '<input type="checkbox" data-toggle-protect-two ' + (autoCfg.protectTwoSubOptions ? 'checked' : '') + ' />' +
+          '<span><b>🛡️ 부가옵션 2줄 장비 무조건 보호</b> <small class="text-sub">(전투력이 낮아도 자동 정리 제외)</small></span>' +
+        '</label>' +
+      '</div>' +
+      '<div class="info-label" style="margin:10px 0 6px;">🛡️ 보호할 부가옵션 선택 (1개라도 포함 시 자동 정리 제외)</div>' +
+      '<div class="protect-filter-grid salvage-modal-grid">' + subFilterHtml + '</div>' +
+      '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-iron);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<span class="text-sub" style="font-size:12px;">현재 인벤토리 보관 장비: <b>' + inv.length + '개</b></span>' +
+        '<button type="button" class="btn btn-sm" data-action="clean-inventory" ' + (inv.length === 0 || isOffseason ? 'disabled' : '') + '>🧹 인벤토리 하위 장비 일괄 정리</button>' +
+      '</div>';
+  }
+
+  function openSalvageFilterModal(state) {
+    renderSalvageFilterModalBody(state);
+    const modal = document.getElementById('salvage-filter-modal');
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function refreshSalvageFilterModal(state) {
+    const modal = document.getElementById('salvage-filter-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderSalvageFilterModalBody(state);
+    }
+  }
+
+  function closeSalvageFilterModal() {
+    const modal = document.getElementById('salvage-filter-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function markSingleCraftFeedback(craftResult) {
+    const now = Date.now();
+    if (!craftResult || !craftResult.ok) return;
+    if (craftResult.autoSalvaged) {
+      uiState.lastCraftFlashId = null;
+      uiState.lastCraftFlashAt = 0;
+      const mInfo = craftResult.item && PTE.Config.MINERALS[craftResult.item.mineral];
+      uiState.lastAutoSalvageNotice = {
+        item: craftResult.item,
+        refundOre: craftResult.refundOre || 0,
+        refundPct: craftResult.refundPct || 10,
+        mineralName: mInfo ? mInfo.name : '',
+        unitPowerDelta: craftResult.evalInfo ? craftResult.evalInfo.unitPowerDelta : 0,
+        at: now
+      };
+    } else if (craftResult.item) {
+      uiState.lastAutoSalvageNotice = null;
+      uiState.lastCraftFlashId = craftResult.item.id;
+      uiState.lastCraftFlashAt = now;
+    }
+  }
+
   function renderOreSaleModalBody(state) {
     const bodyEl = document.getElementById('ore-sale-body');
     const titleEl = document.getElementById('ore-sale-title');
@@ -3282,7 +3671,13 @@
 
       detailHtml +=
         '<div class="info-box" style="margin-top:8px;">' +
-          '<div class="info-label">수비군: ' + escapeHtml(defSide.name) + '</div>' +
+          '<div class="info-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+            '<span>수비군: ' + escapeHtml(defSide.name) + '</span>' +
+            (defSide.isNeutral && cfg.isStarterSmall ? '<span class="badge badge-emerald">🌱 입문 추천</span>' : '') +
+          '</div>' +
+          (defSide.isNeutral && cfg.isStarterSmall
+            ? '<div style="font-size:11.5px;color:var(--emerald);margin:4px 0 2px;">초반 입문 소형 성 · 구리 초반 장비 3~4부위로 안정적 점령 가능!</div>'
+            : '') +
           '<div class="info-value">예상 전투력 <span class="text-crimson">' + fmt(defPower) + '</span>' + (player ? ' <small class="text-sub">(내 전투력 ' + fmt(playerPower) + ')</small>' : '') + '</div>' +
           troopLine +
         '</div>';
@@ -3436,6 +3831,16 @@
     closeCraftBatchModal: closeCraftBatchModal,
     openSalvageConfirmModal: openSalvageConfirmModal,
     closeSalvageConfirmModal: closeSalvageConfirmModal,
+    openSalvageFilterModal: openSalvageFilterModal,
+    refreshSalvageFilterModal: refreshSalvageFilterModal,
+    closeSalvageFilterModal: closeSalvageFilterModal,
+    markSingleCraftFeedback: markSingleCraftFeedback,
+    openHelpModal: openHelpModal,
+    refreshHelpModal: refreshHelpModal,
+    closeHelpModal: closeHelpModal,
+    renderGuideMissionBanner: renderGuideMissionBanner,
+    jumpToGuideMission: jumpToGuideMission,
+    clearGuideHighlight: clearGuideHighlight,
     openOreSaleModal: openOreSaleModal,
     refreshOreSaleModal: refreshOreSaleModal,
     closeOreSaleModal: closeOreSaleModal,

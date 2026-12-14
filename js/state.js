@@ -86,6 +86,42 @@
     };
   }
 
+  function createDefaultTutorial(isLegacy) {
+    return {
+      introSeen: !!isLegacy,
+      guideHidden: false,
+      claimedSteps: [],
+      completedAll: false,
+      garrisonSavedOnce: false,
+      isLegacyUser: !!isLegacy
+    };
+  }
+
+  function normalizeTutorial(raw) {
+    if (!raw || typeof raw !== 'object') {
+      return createDefaultTutorial(true);
+    }
+    const maxStep = PTE.Config.GUIDE_MISSIONS ? PTE.Config.GUIDE_MISSIONS.length : 6;
+    const uniqueClaimed = [];
+    if (Array.isArray(raw.claimedSteps)) {
+      raw.claimedSteps.forEach(function (n) {
+        const num = Math.floor(Number(n));
+        if (num >= 1 && num <= maxStep && uniqueClaimed.indexOf(num) === -1) {
+          uniqueClaimed.push(num);
+        }
+      });
+      uniqueClaimed.sort(function (a, b) { return a - b; });
+    }
+    return {
+      introSeen: typeof raw.introSeen === 'boolean' ? raw.introSeen : true,
+      guideHidden: !!raw.guideHidden,
+      claimedSteps: uniqueClaimed,
+      completedAll: !!raw.completedAll || uniqueClaimed.length >= maxStep,
+      garrisonSavedOnce: !!raw.garrisonSavedOnce,
+      isLegacyUser: !!raw.isLegacyUser
+    };
+  }
+
   function createEmptyEquipment() {
     const eq = {};
     PTE.Config.UNIT_ORDER.forEach(function (unitId) {
@@ -178,6 +214,7 @@
       lastResourceSyncMs: nowMs,
       lastDailyGrantDayIndex: PTE.Config.getKstDayIndex(nowMs),
       settings: normalizeSettings(p.settings),
+      tutorial: p.tutorial ? normalizeTutorial(p.tutorial) : createDefaultTutorial(false),
 
       stats: {
         battlesWon: 0,
@@ -264,6 +301,7 @@
       ? raw.lastDailyGrantDayIndex
       : PTE.Config.getKstDayIndex(base.lastResourceSyncMs);
     base.settings = normalizeSettings(raw.settings);
+    base.tutorial = normalizeTutorial(raw.tutorial);
     base.stats = Object.assign(base.stats, raw.stats || {});
     base.updatedAtMs = typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : nowMs;
     base.isPlayer = !!(myUid && uid === myUid);
@@ -323,7 +361,7 @@
       dst.shieldExpiresAtSec = typeof src.shieldExpiresAtSec === 'number' ? src.shieldExpiresAtSec : 0;
       dst.challengerBuff = src.challengerBuff || null;
 
-      if (src.garrison && src.garrison.target && src.garrison.current) {
+      if (dst.ownerId && src.garrison && src.garrison.target && src.garrison.current) {
         const tgt = sanitizeGarrisonTriplet(src.garrison.target);
         const curExact = {
           infantry: Math.min(tgt.infantry, Math.max(0, Number(src.garrison.currentExact && src.garrison.currentExact.infantry !== undefined ? src.garrison.currentExact.infantry : src.garrison.current.infantry) || 0)),
@@ -340,6 +378,10 @@
           },
           lastRecoveredAtSec: typeof src.garrison.lastRecoveredAtSec === 'number' ? src.garrison.lastRecoveredAtSec : (syncSec || 0)
         };
+      } else if (!dst.ownerId && cfg.type !== 'capital') {
+        // 중립 성은 항상 최신 Config 난이도(입문 소형 성 포함)가 즉시 반영되도록 빈 수비 구조 유지
+        dst.garrison = createEmptyGarrison(syncSec);
+        dst.garrisonReadiness = 1.0;
       }
     });
     return base;
@@ -468,6 +510,8 @@
     createDefaultAutoSalvage: createDefaultAutoSalvage,
     normalizeAutoSalvage: normalizeAutoSalvage,
     normalizeSettings: normalizeSettings,
+    createDefaultTutorial: createDefaultTutorial,
+    normalizeTutorial: normalizeTutorial,
     createEmptyEquipment: createEmptyEquipment,
     createEmptyGarrison: createEmptyGarrison,
     sanitizeGarrisonTriplet: sanitizeGarrisonTriplet,

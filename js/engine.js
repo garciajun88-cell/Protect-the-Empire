@@ -543,6 +543,11 @@
     g.lastRecoveredAtSec = state.season.elapsedSeconds;
     rt.garrisonReadiness = nextSum > 0 ? clamp(curSum / nextSum, 0, 1) : 1.0;
 
+    if (nextSum >= 1) {
+      lord.tutorial = PTE.State.normalizeTutorial(lord.tutorial);
+      lord.tutorial.garrisonSavedOnce = true;
+    }
+
     const rateHr = getCastleRecoveryRatePerHour(lord, cfg);
     const extraNote = needsRecovery > 0
       ? ' (신규/변경분 ' + needsRecovery + '명은 시간당 +' + rateHr + '명 속도로 서서히 충원됩니다)'
@@ -2401,13 +2406,19 @@
     const castleName = getCastleName(state, castleId);
 
     if (!runtime.ownerId) {
-      const subPower = cfg.type === 'grand' ? 0.45 : 0.12;
+      const subPower = typeof cfg.neutralSubPower === 'number'
+        ? cfg.neutralSubPower
+        : (cfg.type === 'grand' ? 0.45 : 0.12);
+      const equipRatio = typeof cfg.neutralEquipRatio === 'number'
+        ? cfg.neutralEquipRatio
+        : 1.0;
       return {
         isNeutral: true,
+        isStarterSmall: !!cfg.isStarterSmall,
         ownerId: null,
-        name: castleName + ' 중립 수비대',
+        name: castleName + (cfg.isStarterSmall ? ' 입문 수비대' : ' 중립 수비대'),
         troops: distributeTroops(cfg.neutralTroops, cfg.neutralRatio),
-        stats: buildSyntheticUnitStats(cfg.neutralTier, cfg.neutralLevel, subPower),
+        stats: buildSyntheticUnitStats(cfg.neutralTier, cfg.neutralLevel, subPower, equipRatio),
         counterBonus: PTE.Config.COMBAT_RULES.counterBonus
       };
     }
@@ -2956,7 +2967,8 @@
         preselectedTitleBuffId: null,
         pendingTitleChoices: carryPending,
         needsLoginTitleChoice: needsChoice,
-        settings: oldLord.settings
+        settings: oldLord.settings,
+        tutorial: oldLord.tutorial
       });
       fresh.isPlayer = (uid === state.myUid);
       newLords[uid] = fresh;
@@ -3041,7 +3053,15 @@
         preselectedTitleBuffId: null,
         pendingTitleChoices: null,
         needsLoginTitleChoice: false,
-        settings: oldLord.settings
+        settings: oldLord.settings,
+        tutorial: {
+          introSeen: !!(oldLord.tutorial && oldLord.tutorial.introSeen),
+          guideHidden: false,
+          claimedSteps: [],
+          completedAll: false,
+          garrisonSavedOnce: false,
+          isLegacyUser: false
+        }
       });
       fresh.isPlayer = (uid === state.myUid);
       newLords[uid] = fresh;
@@ -3260,6 +3280,220 @@
     return { ok: true, msg: '[방장 테스트] 영토 점수 +' + (amount || 5000).toLocaleString() + '점 및 공성/수비 기록 추가' };
   }
 
+  // ========================
+  // 10. 초반 10초 요약 카드 & 6단계 초보자 가이드 미션
+  // ========================
+
+  function getLordTutorial(lord) {
+    if (!lord) return PTE.State.createDefaultTutorial(true);
+    if (!lord.tutorial || typeof lord.tutorial !== 'object') {
+      lord.tutorial = PTE.State.createDefaultTutorial(true);
+      return lord.tutorial;
+    }
+    if (!Array.isArray(lord.tutorial.claimedSteps)) {
+      lord.tutorial = PTE.State.normalizeTutorial(lord.tutorial);
+    }
+    return lord.tutorial;
+  }
+
+  function hasAnyEquippedItem(lord) {
+    if (!lord || !lord.equipment) return false;
+    for (let u = 0; u < PTE.Config.UNIT_ORDER.length; u++) {
+      const unitId = PTE.Config.UNIT_ORDER[u];
+      const set = lord.equipment[unitId];
+      if (!set) continue;
+      for (let s = 0; s < PTE.Config.EQUIP_SLOTS.length; s++) {
+        if (set[PTE.Config.EQUIP_SLOTS[s].id]) return true;
+      }
+    }
+    return false;
+  }
+
+  function getStarterSmallCastleForLord(state, lord) {
+    if (!state || !lord) return null;
+    const myStarter = PTE.Config.CASTLES_MAP.find(function (c) {
+      return c.isStarterSmall && c.starterForCapital === lord.capitalId;
+    });
+    if (myStarter && state.castles[myStarter.id] && !state.castles[myStarter.id].ownerId) {
+      return myStarter;
+    }
+    const anyNeutralStarter = PTE.Config.CASTLES_MAP.find(function (c) {
+      return c.isStarterSmall && state.castles[c.id] && !state.castles[c.id].ownerId;
+    });
+    if (anyNeutralStarter) return anyNeutralStarter;
+    const anyNeutralSmall = PTE.Config.CASTLES_MAP.find(function (c) {
+      return c.type === 'small' && state.castles[c.id] && !state.castles[c.id].ownerId;
+    });
+    return anyNeutralSmall || myStarter || PTE.Config.CASTLES_MAP.find(function (c) { return c.type === 'small'; }) || null;
+  }
+
+  function isGuideMissionConditionMet(state, lord, step) {
+    if (!lord) return false;
+    const tut = getLordTutorial(lord);
+    if (step === 1) {
+      return !!((lord.stats && lord.stats.itemsCrafted >= 1) ||
+        hasAnyEquippedItem(lord) ||
+        (Array.isArray(lord.inventory) && lord.inventory.length > 0) ||
+        lord.pendingCraft);
+    }
+    if (step === 2) {
+      return hasAnyEquippedItem(lord);
+    }
+    if (step === 3) {
+      return getLordMineTotalCleared(lord) >= 1;
+    }
+    if (step === 4) {
+      return !!((lord.research && lord.research.dailyCharges >= 1));
+    }
+    if (step === 5) {
+      const ownedSmall = getLordOwnedCaptureableCastles(state, lord.id).some(function (cfg) {
+        return cfg.type === 'small';
+      });
+      return ownedSmall || !!((lord.stats && lord.stats.castlesCaptured >= 1));
+    }
+    if (step === 6) {
+      if (tut.garrisonSavedOnce) return true;
+      // 기존 유저 소급 완료 판별: 이미 성을 점령하고 수비 병력 목표를 1명 이상 배치한 상태
+      if (tut.isLegacyUser) {
+        const owned = getLordOwnedCaptureableCastles(state, lord.id);
+        for (let i = 0; i < owned.length; i++) {
+          const rt = state.castles && state.castles[owned[i].id];
+          if (rt && rt.garrison && rt.garrison.target && getTotalTroops(rt.garrison.target) >= 1) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+    return false;
+  }
+
+  function getGuideMissionStatus(state, lordId) {
+    const targetId = lordId || getMyLordId(state);
+    const lord = targetId && state && state.lords ? state.lords[targetId] : null;
+    const missions = PTE.Config.GUIDE_MISSIONS || [];
+    if (!lord) {
+      return {
+        completedAll: true,
+        guideHidden: true,
+        introSeen: true,
+        totalSteps: missions.length,
+        claimedCount: 0,
+        currentMission: null,
+        steps: []
+      };
+    }
+
+    const tut = getLordTutorial(lord);
+    const steps = missions.map(function (m) {
+      const isClaimed = tut.claimedSteps.indexOf(m.step) !== -1;
+      const isMet = isClaimed || isGuideMissionConditionMet(state, lord, m.step);
+      return {
+        step: m.step,
+        title: m.title,
+        shortTitle: m.shortTitle,
+        rewardText: m.rewardText,
+        rewards: m.rewards,
+        targetTab: m.targetTab,
+        researchCategory: m.researchCategory || null,
+        highlightSelector: m.highlightSelector || null,
+        isClaimed: isClaimed,
+        isMet: isMet,
+        canClaim: !isClaimed && isMet
+      };
+    });
+
+    const currentMission = steps.find(function (s) { return !s.isClaimed; }) || null;
+    const completedAll = tut.completedAll || !currentMission;
+
+    return {
+      completedAll: completedAll,
+      guideHidden: !!tut.guideHidden,
+      introSeen: !!tut.introSeen,
+      totalSteps: missions.length,
+      claimedCount: tut.claimedSteps.length,
+      currentMission: currentMission,
+      steps: steps
+    };
+  }
+
+  function claimGuideMissionReward(state, lordId, step) {
+    const targetId = lordId || getMyLordId(state);
+    const lord = targetId && state && state.lords ? state.lords[targetId] : null;
+    if (!lord) return { ok: false, msg: '플레이어 정보를 찾을 수 없습니다.' };
+
+    const missions = PTE.Config.GUIDE_MISSIONS || [];
+    const mDef = missions.find(function (m) { return m.step === step; });
+    if (!mDef) return { ok: false, msg: '잘못된 가이드 미션 단계입니다.' };
+
+    const tut = getLordTutorial(lord);
+    if (tut.claimedSteps.indexOf(step) !== -1) {
+      return { ok: false, msg: '이미 보상을 수령한 미션입니다.' };
+    }
+    if (!isGuideMissionConditionMet(state, lord, step)) {
+      return { ok: false, msg: '아직 미션 조건을 달성하지 않았습니다.' };
+    }
+
+    const rw = mDef.rewards || {};
+    const rewardParts = [];
+    if (rw.gold > 0) {
+      lord.gold = (lord.gold || 0) + rw.gold;
+      rewardParts.push(rw.gold.toLocaleString() + ' G');
+    }
+    if (rw.ores) {
+      Object.keys(rw.ores).forEach(function (oreId) {
+        const amt = rw.ores[oreId] || 0;
+        if (amt > 0) {
+          lord.ores[oreId] = (lord.ores[oreId] || 0) + amt;
+          const mInfo = PTE.Config.MINERALS[oreId];
+          rewardParts.push((mInfo ? mInfo.name : oreId) + ' 광석 ' + amt + '개');
+        }
+      });
+    }
+    if (rw.charges > 0) {
+      lord.dailyCharges = (lord.dailyCharges || 0) + rw.charges;
+      rewardParts.push('병력 충전권 +' + rw.charges + '회');
+    }
+
+    tut.claimedSteps.push(step);
+    tut.claimedSteps.sort(function (a, b) { return a - b; });
+    const allDone = tut.claimedSteps.length >= missions.length;
+    if (allDone) {
+      tut.completedAll = true;
+    }
+
+    const rewardSummary = rewardParts.join(' + ');
+    const msg = allDone
+      ? '🎉 가이드 6단계 모두 완료! (' + rewardSummary + ' 수령) 이제 대륙의 황제를 향해 진군하세요!'
+      : '🎁 가이드 ' + step + '단계 완료 보상 수령: ' + rewardSummary;
+
+    return {
+      ok: true,
+      step: step,
+      completedAll: allDone,
+      rewardSummary: rewardSummary,
+      msg: msg
+    };
+  }
+
+  function markTutorialIntroSeen(state, lordId) {
+    const targetId = lordId || getMyLordId(state);
+    const lord = targetId && state && state.lords ? state.lords[targetId] : null;
+    if (!lord) return { ok: false };
+    const tut = getLordTutorial(lord);
+    tut.introSeen = true;
+    return { ok: true };
+  }
+
+  function setGuideBannerHidden(state, lordId, hidden) {
+    const targetId = lordId || getMyLordId(state);
+    const lord = targetId && state && state.lords ? state.lords[targetId] : null;
+    if (!lord) return { ok: false };
+    const tut = getLordTutorial(lord);
+    tut.guideHidden = !!hidden;
+    return { ok: true, hidden: tut.guideHidden };
+  }
+
   PTE.Engine = {
     getMyLordId: getMyLordId,
     getMyLord: getMyLord,
@@ -3371,6 +3605,13 @@
     cheatAddGold: cheatAddGold,
     cheatAddOres: cheatAddOres,
     cheatRestoreCharges: cheatRestoreCharges,
-    cheatAddTestScore: cheatAddTestScore
+    cheatAddTestScore: cheatAddTestScore,
+    getLordTutorial: getLordTutorial,
+    getStarterSmallCastleForLord: getStarterSmallCastleForLord,
+    isGuideMissionConditionMet: isGuideMissionConditionMet,
+    getGuideMissionStatus: getGuideMissionStatus,
+    claimGuideMissionReward: claimGuideMissionReward,
+    markTutorialIntroSeen: markTutorialIntroSeen,
+    setGuideBannerHidden: setGuideBannerHidden
   };
 })(window);

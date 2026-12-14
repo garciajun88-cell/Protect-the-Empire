@@ -784,6 +784,8 @@
       const rad = (deg * Math.PI) / 180;
       const x = Math.round(cx + Math.cos(rad) * 292);
       const y = Math.round(cy + Math.sin(rad) * 182);
+      // 각 본성(cap_0~cap_7)에서 가장 가까운 인접 중립 소형 성 1개씩(총 8개)을 '초반 입문 소형 성'으로 지정
+      const isStarterSmall = (i % 2 === 0);
       castles.push({
         id: 'small_' + i,
         name: smallNames[i],
@@ -791,13 +793,18 @@
         x: x,
         y: y,
         initialOwner: null,
+        isStarterSmall: isStarterSmall,
+        starterForCapital: isStarterSmall ? ('cap_' + (i / 2)) : null,
         neutralTier: 'copper',
-        neutralLevel: 12 + (i % 4) * 12,
-        neutralTroops: 36 + (i % 4) * 10,
-        neutralRatio:
-          i % 3 === 0 ? { infantry: 50, cavalry: 25, archer: 25 } :
-          i % 3 === 1 ? { infantry: 25, cavalry: 50, archer: 25 } :
-                        { infantry: 25, cavalry: 25, archer: 50 },
+        neutralLevel: isStarterSmall ? 6 : (12 + (i % 4) * 12),
+        neutralTroops: isStarterSmall ? 22 : (36 + (i % 4) * 10),
+        neutralEquipRatio: isStarterSmall ? 0.25 : 1.0,
+        neutralSubPower: isStarterSmall ? 0 : 0.12,
+        neutralRatio: isStarterSmall
+          ? { infantry: 34, cavalry: 33, archer: 33 }
+          : (i % 3 === 0 ? { infantry: 50, cavalry: 25, archer: 25 } :
+             i % 3 === 1 ? { infantry: 25, cavalry: 50, archer: 25 } :
+                           { infantry: 25, cavalry: 25, archer: 50 }),
         neighbors: []
       });
     }
@@ -917,6 +924,105 @@
 
   const MINE_STAGES = buildMineStages();
 
+  // 첫 접속 10초 요약 카드 (3장 슬라이드)
+  const ONBOARDING_SLIDES = [
+    {
+      step: 1,
+      icon: '👑',
+      badge: '① 주간 목표',
+      title: '일요일 22시, 제국의 황제에 오르세요',
+      summary: '매주 월 08:00 ~ 일 22:00(KST) 시즌 동안 통합 점수 1위를 달성하면 [제국의 황제] 칭호와 황금 본성을 획득합니다.',
+      bullets: [
+        '🏰 <b>영토 패권 (약 70%)</b>: 소형 성 10점/시 · 중앙 대형 성 30점/시 누적',
+        '⛏️ <b>무한광산 돌파 (약 30%)</b>: 8티어 160층 돌파로 역전 점수 확보',
+        '🔥 <b>결전의 날</b>: 토 22:00 ~ 일 22:00(마지막 24시간) 영토 점수 <b>2배</b>!'
+      ]
+    },
+    {
+      step: 2,
+      icon: '⏰',
+      badge: '② 하루 루틴',
+      title: '매일 오전 08시 충전권으로 3단계 성장',
+      summary: '매일 08:00(KST) 병력 충전권이 일괄 지급됩니다. 미사용 충전권은 최대 2배까지 쌓이므로 바빠도 손해가 없습니다.',
+      bullets: [
+        '⛏️ <b>1단계 광산</b>: 충전 병력으로 무한광산을 돌파해 자동 채굴 속도 상승',
+        '⚒️ <b>2단계 대장간</b>: 채굴한 광석으로 보/기/궁 일괄 장비 제작 및 교체',
+        '🗺️ <b>3단계 영토</b>: 본성 옆 <b>🌱 입문 소형 성</b>부터 점령해 세금·점수 확보'
+      ]
+    },
+    {
+      step: 3,
+      icon: '🛡️',
+      badge: '③ 수비와 상성',
+      title: '150% 수비 배치 필수 · 보/기/궁 상성 공략',
+      summary: '점령한 성은 공격 병력과 별개로 관리되는 수비 병력을 배치해야 적의 침공을 막아낼 수 있습니다.',
+      bullets: [
+        '🛡️ <b>150% 수비 편성</b>: [수비 편성] 탭에서 훈련소 최대 병력의 150% 한도로 성마다 배치',
+        '⚖️ <b>병종 상성 (+30%)</b>: <b>🛡️ 보병 &gt; 🐎 기병 &gt; 🏹 궁병 &gt; 🛡️ 보병</b>',
+        '🧱 <b>점령 보호막</b>: 성을 점령하면 기본 2시간 동안 보호막이 발동됩니다.'
+      ]
+    }
+  ];
+
+  // 6단계 초보자 가이드 미션 (players/{uid}.tutorial에 완료 단계 저장, 기존 유저 소급 보상 지원)
+  const GUIDE_MISSIONS = [
+    {
+      step: 1,
+      title: '대장간에서 장비 1회 제작하기',
+      shortTitle: '장비 1회 제작',
+      rewardText: '500G + 구리 50',
+      rewards: { gold: 500, ores: { copper: 50 }, charges: 0 },
+      targetTab: 'forge',
+      highlightSelector: '[data-action="craft-equip"]'
+    },
+    {
+      step: 2,
+      title: '장비 1부위 이상 장착하기',
+      shortTitle: '장비 1부위 장착',
+      rewardText: '500G',
+      rewards: { gold: 500, ores: {}, charges: 0 },
+      targetTab: 'forge',
+      highlightSelector: '[data-action="equip-pending"], [data-action="equip-inv-item"], [data-action="craft-equip"]'
+    },
+    {
+      step: 3,
+      title: '무한광산 1단계 이상 돌파하기',
+      shortTitle: '무한광산 1층 돌파',
+      rewardText: '1,000G + 구리 80',
+      rewards: { gold: 1000, ores: { copper: 80 }, charges: 0 },
+      targetTab: 'mine',
+      highlightSelector: '[data-action="challenge-mine"]'
+    },
+    {
+      step: 4,
+      title: "연구소 [자원·성장]에서 '일일 충전권 증가' Lv.1 연구하기",
+      shortTitle: '일일 충전권 Lv.1 연구',
+      rewardText: '500G + 충전권 1회',
+      rewards: { gold: 500, ores: {}, charges: 1 },
+      targetTab: 'research',
+      researchCategory: 'resource',
+      highlightSelector: '[data-research-card="dailyCharges"]'
+    },
+    {
+      step: 5,
+      title: '지도에서 소형 성 1개 이상 점령/보유하기',
+      shortTitle: '소형 성 1개 점령',
+      rewardText: '1,000G + 구리 100',
+      rewards: { gold: 1000, ores: { copper: 100 }, charges: 0 },
+      targetTab: 'map',
+      highlightSelector: '[data-action="attack-castle"]'
+    },
+    {
+      step: 6,
+      title: '[수비 편성] 탭에서 점령한 성에 수비 병력 1명 이상 배치 후 저장하기',
+      shortTitle: '수비 병력 배치·저장',
+      rewardText: '1,000G + 충전권 1회',
+      rewards: { gold: 1000, ores: {}, charges: 1 },
+      targetTab: 'defense',
+      highlightSelector: '[data-action="save-defense"]'
+    }
+  ];
+
   PTE.Config = {
     START_RESOURCES: START_RESOURCES,
     MAX_PLAYERS: MAX_PLAYERS,
@@ -938,6 +1044,8 @@
     CASTLE_TYPES: CASTLE_TYPES,
     CASTLES_MAP: CASTLES_MAP,
     MINE_STAGES: MINE_STAGES,
+    ONBOARDING_SLIDES: ONBOARDING_SLIDES,
+    GUIDE_MISSIONS: GUIDE_MISSIONS,
     TAX_TICK_SECONDS: TAX_TICK_SECONDS,
     SEASON_CONFIG: SEASON_CONFIG,
     getKstDayIndex: getKstDayIndex,

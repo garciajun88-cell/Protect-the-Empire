@@ -34,7 +34,10 @@
         <div>
           <div class="brand-title-row">
             <h1 class="brand-title" id="hud-brand-title">PROTECT THE EMPIRE</h1>
-            <span class="season-timer-pill" id="hud-season-timer">제1시즌 · 연결 중</span>
+            <div class="brand-title-actions">
+              <span class="season-timer-pill" id="hud-season-timer">제1시즌 · 연결 중</span>
+              <button type="button" class="btn-help-mini" id="btn-open-help-modal" data-ui-action="open-help-modal" title="10초 핵심 요약 & 6단계 초보자 가이드" aria-label="도움말 및 가이드">?</button>
+            </div>
           </div>
           <div class="brand-sub" id="hud-season-info">8인 실시간 멀티플레이 · 대륙 동기화 중...</div>
         </div>
@@ -129,6 +132,9 @@
 
     <!-- 오프시즌 안내 배너 (정규 시즌 일요일 22:00 ~ 월요일 08:00 KST) -->
     <div class="offseason-banner hidden" id="offseason-banner"></div>
+
+    <!-- 6단계 초보자 가이드 미션 1줄 배너 -->
+    <div class="guide-mission-banner hidden" id="guide-mission-banner"></div>
 
     <!-- 메인 콘텐츠 뷰 -->
     <main class="main-content">
@@ -356,6 +362,33 @@
       <div class="modal-body" id="info-sheet-body"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-gold" id="btn-confirm-info-sheet">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 초반 10초 요약 카드(3장) & 6단계 가이드 미션 도움말 모달 -->
+  <div class="modal-backdrop hidden" id="help-onboarding-modal">
+    <div class="modal-card help-modal-card">
+      <div class="modal-header">
+        <h2 id="help-modal-title">📖 대륙 정복 가이드</h2>
+        <button type="button" class="modal-close" id="btn-close-help-modal">✕</button>
+      </div>
+      <div class="modal-body" id="help-modal-body"></div>
+      <div class="modal-footer" id="help-modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- 대장간 자동정리 보호 필터 설정 모달 (모바일 하단 시트 호환) -->
+  <div class="modal-backdrop bottom-sheet-backdrop hidden" id="salvage-filter-modal">
+    <div class="modal-card bottom-sheet-card salvage-filter-card">
+      <div class="sheet-handle-bar"><span></span></div>
+      <div class="modal-header">
+        <h2>⚙️ 자동정리 보호 필터 설정</h2>
+        <button type="button" class="modal-close" id="btn-close-salvage-filter">✕</button>
+      </div>
+      <div class="modal-body" id="salvage-filter-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold" id="btn-confirm-salvage-filter" style="width:100%;">✓ 설정 저장 및 닫기</button>
       </div>
     </div>
   </div>
