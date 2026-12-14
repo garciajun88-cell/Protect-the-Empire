@@ -147,18 +147,23 @@
     gameState.season.hostUid = meta.hostUid || null;
     gameState.season.weekIndex = meta.weekIndex || PTE.Config.getKstWeekInfo(nowMs).weekIndex;
     gameState.season.startMs = meta.startMs || nowMs;
-    gameState.season.endMs = meta.endMs || PTE.Config.getKstWeekInfo(nowMs).seasonEndMs;
+    const maxDurMs = PTE.Config.SEASON_CONFIG.durationSeconds * 1000;
+    const rawEndMs = meta.endMs || PTE.Config.getKstWeekInfo(gameState.season.startMs).seasonEndMs;
+    gameState.season.endMs = (!gameState.season.isPreseason && rawEndMs > gameState.season.startMs + maxDurMs)
+      ? PTE.Config.getKstWeekInfo(gameState.season.startMs).seasonEndMs
+      : rawEndMs;
     gameState.season.nextStartMs = meta.nextStartMs || PTE.Config.getKstWeekInfo(nowMs).nextStartMs;
     gameState.season.status = meta.status || 'active';
     gameState.season.prevChampionId = meta.prevChampionId || null;
     gameState.season.prevChampionName = meta.prevChampionName || null;
     gameState.season.prevChampionKingdom = meta.prevChampionKingdom || null;
     gameState.season.pendingSettlement = meta.pendingSettlement || null;
+    gameState.season.balancePatch = PTE.State.normalizeBalancePatch(meta.balancePatch);
     gameState.season.seasonResetNonce = incomingNonce;
     gameState.season.seasonResetToken = incomingToken;
     gameState.season.durationSeconds = PTE.Engine.getSeasonDurationSec(gameState);
     gameState.season.elapsedSeconds = PTE.Engine.getSeasonElapsedSec(gameState, nowMs);
-    gameState.season.dayNumber = Math.min(7, Math.floor(gameState.season.elapsedSeconds / 86400) + 1);
+    gameState.season.dayNumber = Math.min(PTE.Config.SEASON_CONFIG.maxSeasonDays || 5, Math.floor(gameState.season.elapsedSeconds / 86400) + 1);
 
     gameState.hallOfFame = Array.isArray(meta.hallOfFame) ? meta.hallOfFame : [];
     gameState.isHost = !!(gameState.myUid && gameState.season.hostUid === gameState.myUid);
@@ -344,6 +349,35 @@
     if (gameState && gameState.myUid && gameState.lords[gameState.myUid]) {
       PTE.Engine.settlePlayerResourcesUpTo(gameState, gameState.myUid, Date.now());
     }
+  }
+
+  /**
+   * 수비 편성 저장 성공 직후 로컬 gameState.castles[castleId].garrison을 즉시 동기화
+   * (Firestore onSnapshot 도착 전 clearDefenseDraft → renderAll 시 옛날 값이 되살아나는 경합 버그 방지)
+   */
+  function syncLocalCastleGarrison(castleId, garrisonObj) {
+    if (!gameState || !gameState.castles || !gameState.castles[castleId] || !garrisonObj) return;
+    const rt = gameState.castles[castleId];
+    const tgt = PTE.State.sanitizeGarrisonTriplet(garrisonObj.target);
+    const cur = PTE.State.sanitizeGarrisonTriplet(garrisonObj.current);
+    const exact = garrisonObj.currentExact
+      ? {
+          infantry: Math.max(0, Number(garrisonObj.currentExact.infantry) || 0),
+          cavalry: Math.max(0, Number(garrisonObj.currentExact.cavalry) || 0),
+          archer: Math.max(0, Number(garrisonObj.currentExact.archer) || 0)
+        }
+      : { infantry: cur.infantry, cavalry: cur.cavalry, archer: cur.archer };
+    rt.garrison = {
+      target: tgt,
+      current: cur,
+      currentExact: exact,
+      lastRecoveredAtSec: typeof garrisonObj.lastRecoveredAtSec === 'number'
+        ? garrisonObj.lastRecoveredAtSec
+        : (gameState.season ? gameState.season.elapsedSeconds : 0)
+    };
+    const tgtSum = PTE.Engine.getTotalTroops(tgt);
+    const curSum = PTE.Engine.getTotalTroops(cur);
+    rt.garrisonReadiness = tgtSum > 0 ? Math.min(1, Math.max(0, curSum / tgtSum)) : 1.0;
   }
 
   // ========================
@@ -666,8 +700,31 @@
     } else if (action === 'defense-preset') {
       const castleId = actionEl.getAttribute('data-castle-id');
       const mode = actionEl.getAttribute('data-preset-mode');
-      PTE.UI.applyDefensePreset(gameState, castleId, mode);
+      const res = PTE.UI.applyDefensePreset(gameState, castleId, mode);
       PTE.UI.renderDefenseTab(gameState, true);
+      if (res && res.msg) PTE.UI.showToast(res.msg, !!res.warn);
+      return;
+    } else if (action === 'defense-toggle-main') {
+      const castleId = actionEl.getAttribute('data-castle-id');
+      const res = PTE.UI.toggleDefenseMainCastle(gameState, castleId);
+      PTE.UI.renderDefenseTab(gameState, true);
+      if (res && res.msg) PTE.UI.showToast(res.msg);
+      return;
+    } else if (action === 'defense-toggle-zero') {
+      const castleId = actionEl.getAttribute('data-castle-id');
+      const res = PTE.UI.toggleDefenseZeroCastle(gameState, castleId);
+      PTE.UI.renderDefenseTab(gameState, true);
+      if (res && res.msg) PTE.UI.showToast(res.msg);
+      return;
+    } else if (action === 'defense-set-main-ratio') {
+      const pct = Number(actionEl.getAttribute('data-ratio-pct')) || 60;
+      PTE.UI.setDefenseMainRatioPct(pct);
+      PTE.UI.renderDefenseTab(gameState, true);
+      return;
+    } else if (action === 'defense-auto-distribute') {
+      const res = PTE.UI.applyDefenseStrategicDistribute(gameState);
+      PTE.UI.renderDefenseTab(gameState, true);
+      if (res && res.msg) PTE.UI.showToast(res.msg, !res.ok);
       return;
     }
 
@@ -703,7 +760,7 @@
       return;
     }
 
-    // B) 수비 편성 저장 (Firestore runTransaction — world/map + players/{uid})
+    // B-1) 수비 편성 개별 저장 (Firestore runTransaction — world/map + players/{uid})
     if (action === 'save-defense') {
       const castleId = actionEl.getAttribute('data-castle-id');
       const draft = PTE.UI.getDefenseDraft(gameState, castleId);
@@ -711,7 +768,35 @@
       try {
         const res = await PTE.Firebase.saveCastleGarrisonTransaction(gameState.myUid, castleId, draft, getExpectedSeasonMeta());
         if (res.ok) {
+          if (res.garrison) syncLocalCastleGarrison(castleId, res.garrison);
           PTE.UI.clearDefenseDraft(castleId);
+        } else if (res.code === 'SEASON_RESET_CONFLICT') {
+          await resyncWorldAfterSeasonReset(true);
+          return;
+        }
+        if (res.msg) PTE.UI.showToast(res.msg, !res.ok);
+        renderAll();
+      } finally {
+        actionInFlight = false;
+      }
+      return;
+    }
+
+    // B-2) 수비 편성 전체 영토 일괄 저장 (단일 원자적 runTransaction — 순서 제약 및 경합 원천 해소)
+    if (action === 'save-all-defense') {
+      const targetMap = PTE.UI.collectAllDefenseDrafts(gameState);
+      actionInFlight = true;
+      try {
+        const res = await PTE.Firebase.saveAllCastleGarrisonsTransaction(gameState.myUid, targetMap, getExpectedSeasonMeta());
+        if (res.ok) {
+          if (res.garrisons) {
+            Object.keys(res.garrisons).forEach(function (cId) {
+              syncLocalCastleGarrison(cId, res.garrisons[cId]);
+              PTE.UI.clearDefenseDraft(cId);
+            });
+          } else {
+            PTE.UI.clearAllDefenseDrafts(true);
+          }
         } else if (res.code === 'SEASON_RESET_CONFLICT') {
           await resyncWorldAfterSeasonReset(true);
           return;
@@ -923,11 +1008,34 @@
 
     const castleId = targetInp.getAttribute('data-castle-id');
     const unitId = targetInp.getAttribute(defSlider ? 'data-defense-slider' : 'data-defense-number');
-    const result = PTE.UI.updateDefenseDraftUnit(gameState, castleId, unitId, targetInp.value);
+    const rawStr = String(targetInp.value == null ? '' : targetInp.value).trim();
 
-    if (String(targetInp.value) !== String(result.clamped)) {
+    // 숫자 입력칸에서 지우는 도중(빈 칸)에는 "0"을 강제 덮어쓰지 않고 내부 초안만 0으로 반영
+    if (defNum && rawStr === '') {
+      PTE.UI.updateDefenseDraftUnit(gameState, castleId, unitId, 0);
+      PTE.UI.patchDefenseLiveMetrics(gameState);
+      return;
+    }
+
+    const result = PTE.UI.updateDefenseDraftUnit(gameState, castleId, unitId, rawStr);
+    if (defSlider) {
+      if (String(targetInp.value) !== String(result.clamped)) {
+        targetInp.value = String(result.clamped);
+      }
+    } else if (result.wasBlocked) {
       targetInp.value = String(result.clamped);
     }
+    PTE.UI.patchDefenseLiveMetrics(gameState, result.wasBlocked ? castleId : null, result.blockReason || null);
+  }
+
+  function handleFocusOutEvents(e) {
+    if (!gameState || gameState.isSpectator) return;
+    const defNum = e.target.closest('[data-defense-number]');
+    if (!defNum) return;
+    const castleId = defNum.getAttribute('data-castle-id');
+    const unitId = defNum.getAttribute('data-defense-number');
+    const result = PTE.UI.updateDefenseDraftUnit(gameState, castleId, unitId, defNum.value);
+    defNum.value = String(result.clamped);
     PTE.UI.patchDefenseLiveMetrics(gameState);
   }
 
@@ -942,6 +1050,7 @@
     document.addEventListener('click', handleActionClick);
     document.addEventListener('change', handleChangeEvents);
     document.addEventListener('input', handleInputEvents);
+    document.addEventListener('focusout', handleFocusOutEvents);
 
     // 로그인 / 회원가입 폼 제출
     const authForm = document.getElementById('auth-form');
@@ -1263,7 +1372,7 @@
         PTE.UI.showToast('🎺 오전 08:00 KST — 병력 충전권 +' + tickRes.grantedCharges + '회가 지급되었습니다!');
       }
 
-      // 정규 시즌 일 22:00 정산 / 월 08:00 개막 자동 트리거 (쿨다운 방어)
+      // 정규 시즌 금 23:00 정산·주말 정비 / 월 08:00 개막 자동 트리거 (쿨다운 방어)
       if (!actionInFlight && now >= seasonTxCooldownUntil) {
         if (tickRes.needsSeasonSettle) {
           seasonTxCooldownUntil = now + 12000;

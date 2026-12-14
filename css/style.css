@@ -2361,6 +2361,83 @@ button, a, input, select, label {
   border-color: rgba(56, 189, 248, 0.65);
 }
 
+.defense-castle-card.is-main-castle {
+  border-color: var(--border-gold-bright);
+  box-shadow: 0 0 22px rgba(232, 190, 89, 0.22);
+}
+
+.defense-castle-card.is-zero-castle {
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.45);
+  opacity: 0.88;
+}
+
+.defense-strategy-panel {
+  margin-bottom: 14px;
+  background: linear-gradient(180deg, rgba(31, 37, 52, 0.96), rgba(16, 20, 30, 0.98));
+}
+
+.defense-strategy-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.defense-ratio-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(10, 13, 20, 0.72);
+  border: 1px solid rgba(217, 178, 82, 0.28);
+}
+
+.defense-ratio-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+.defense-ratio-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.defense-ratio-preview {
+  font-size: 12px;
+  color: var(--text-sub);
+  margin-left: auto;
+}
+
+.defense-strategy-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.defense-role-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 9px;
+}
+
+.defense-limit-warn {
+  margin-top: 7px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fecaca;
+  background: rgba(185, 28, 28, 0.22);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
 .defense-meta-row {
   display: flex;
   flex-wrap: wrap;
@@ -2892,6 +2969,16 @@ button, a, input, select, label {
   .defense-btn-row {
     grid-template-columns: 1fr 1fr;
     gap: 8px;
+  }
+
+  .defense-strategy-actions {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .defense-ratio-preview {
+    margin-left: 0;
+    width: 100%;
   }
 
   /* 5) 터치 하단 시트 모달 */

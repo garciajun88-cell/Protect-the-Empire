@@ -441,9 +441,22 @@
     return base;
   }
 
+  function normalizeBalancePatch(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      seasonNumber: typeof src.seasonNumber === 'number' && !isNaN(src.seasonNumber) ? Math.max(1, Math.floor(src.seasonNumber)) : 1,
+      miningPct: typeof src.miningPct === 'number' && !isNaN(src.miningPct) ? Math.max(-15, Math.min(25, Math.round(src.miningPct))) : 0,
+      taxPct: typeof src.taxPct === 'number' && !isNaN(src.taxPct) ? Math.max(-15, Math.min(25, Math.round(src.taxPct))) : 0,
+      weaponStatPct: typeof src.weaponStatPct === 'number' && !isNaN(src.weaponStatPct) ? Math.max(-15, Math.min(25, Math.round(src.weaponStatPct))) : 0,
+      researchCostPct: typeof src.researchCostPct === 'number' && !isNaN(src.researchCostPct) ? Math.max(-25, Math.min(15, Math.round(src.researchCostPct))) : 0,
+      relocatedCapitals: !!src.relocatedCapitals,
+      appliedAtMs: typeof src.appliedAtMs === 'number' ? src.appliedAtMs : null
+    };
+  }
+
   /**
    * 초기 meta/season 문서 생성
-   * - 기본 프리시즌(테스트 중) 모드로 시작해 일요일 22:00 이후에도 테스트가 막히지 않음
+   * - 기본 프리시즌(테스트 중) 모드로 시작해 금요일 23:00 주말 정비기간에도 테스트가 막히지 않음
    */
   function createInitialSeasonMeta(hostUid, customNowMs, isPreseasonOpt) {
     const nowMs = typeof customNowMs === 'number' ? customNowMs : Date.now();
@@ -470,6 +483,7 @@
       prevChampionName: null,
       prevChampionKingdom: null,
       pendingSettlement: null,
+      balancePatch: normalizeBalancePatch({ seasonNumber: 1 }),
       hallOfFame: [],
       seasonResetNonce: 0,
       seasonResetToken: 0,
@@ -534,11 +548,12 @@
         status: meta.status,
         elapsedSeconds: elapsedSec,
         durationSeconds: PTE.Config.SEASON_CONFIG.durationSeconds,
-        dayNumber: Math.min(7, Math.floor(elapsedSec / 86400) + 1),
+        dayNumber: Math.min(PTE.Config.SEASON_CONFIG.maxSeasonDays || 5, Math.floor(elapsedSec / 86400) + 1),
         prevChampionId: null,
         prevChampionName: null,
         prevChampionKingdom: null,
         pendingSettlement: null,
+        balancePatch: normalizeBalancePatch({ seasonNumber: meta.seasonNumber }),
         pendingTitleChoices: null,
         preselectedTitleBuffId: null,
         needsLoginTitleChoice: false,
@@ -578,6 +593,7 @@
     serializePlayerForFirestore: serializePlayerForFirestore,
     createInitialCastles: createInitialCastles,
     normalizeCastlesMap: normalizeCastlesMap,
+    normalizeBalancePatch: normalizeBalancePatch,
     createInitialSeasonMeta: createInitialSeasonMeta,
     createClientState: createClientState,
     loadLocalPrefs: loadLocalPrefs,

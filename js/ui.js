@@ -17,6 +17,7 @@
     draftRatio: null,
     selectedTitleBuffId: null,
     defenseDrafts: {},
+    defensePlan: null,
     focusedDefenseCastleId: null,
     pendingSalvageMode: null,
     mapZoom: null,
@@ -362,8 +363,8 @@
           '<span class="badge ' + (isPre ? 'badge-protected' : 'badge-gold') + '">' + (isPre ? '🧪 프리시즌 (테스트 중)' : '🏆 정규 시즌 진행') + '</span>' +
         '</div>' +
         '<p class="text-sub" style="margin:0 0 8px;font-size:12px;">현재 KST 시각: <b>' + kstNowStr + '</b><br/>' +
-          '• <b>프리시즌</b>: 일요일 22:00 오프시즌 제한 없이 언제든 자유롭게 테스트 가능<br/>' +
-          '• <b>정규 시즌</b>: 매주 월 08:00 ~ 일 22:00(KST) 주간 시즌제 · 일 22:00 오프시즌 정산 정상 적용</p>' +
+          '• <b>프리시즌</b>: 금요일 23:00 주말 정비기간 제한 없이 언제든 자유롭게 테스트 가능<br/>' +
+          '• <b>정규 시즌</b>: 매주 월 08:00 ~ 금 23:00(KST) 111시간 시즌제 · 토/일 주말 자동 정비(정산·밸런스 미세조정·본성 재배치) 적용</p>' +
         '<div class="host-mode-row">' +
           '<button type="button" class="btn ' + (isPre ? 'btn-gold' : '') + '" data-host-action="set-preseason" ' + (isPre ? 'disabled' : '') + '>🧪 프리시즌 (테스트 모드) 켜기</button>' +
           '<button type="button" class="btn ' + (!isPre ? 'btn-emerald' : '') + '" data-host-action="set-regular" ' + (!isPre ? 'disabled' : '') + '>🏆 정규 시즌 모드 전환</button>' +
@@ -712,7 +713,7 @@
         const waitLabel = state.season.number === 1 && !state.season.pendingSettlement
           ? '제1시즌 개막(월 08:00)까지 '
           : '다음 시즌(월 08:00)까지 ';
-        seasonTimer.textContent = '🌙 오프시즌 · ' + waitLabel + fmtTime(offRemSec);
+        seasonTimer.textContent = '🔧 주말 정비기간 · ' + waitLabel + fmtTime(offRemSec);
       } else {
         seasonTimer.className = 'season-timer-pill' + (isFinalDay ? ' final-day' : '');
         seasonTimer.textContent =
@@ -726,9 +727,12 @@
       const lordPrefix = player && player.name
         ? (playerIsChamp ? '👑 ' : '') + '영주 ' + player.name + ' · '
         : (state.isSpectator ? '👁️ 관전자 · ' : '');
+      const patch = PTE.Engine.getSeasonBalancePatch(state);
+      const hasPatch = !!(patch && (patch.miningPct || patch.taxPct || patch.weaponStatPct || patch.researchCostPct));
       seasonInfo.textContent =
         lordPrefix + kstNowStr + ' · 참여 ' + occupiedCount + '/' + PTE.Config.MAX_PLAYERS + '명' +
-        (isOffseason ? ' · 오프시즌' : ' · 다음 08:00 충전 ' + fmtTime(next08Sec));
+        (isOffseason ? ' · 토/일 자동 정비' : ' · 다음 08:00 충전 ' + fmtTime(next08Sec)) +
+        (hasPatch ? ' · 🔧 ' + PTE.Engine.formatSeasonBalancePatchSummary(patch) : '');
     }
 
     const titlePill = document.getElementById('hud-active-title');
@@ -784,14 +788,14 @@
         : '💰 하위 광물 판매';
     }
 
-    const rates = PTE.Engine.getMiningRatesPerMin(player);
+    const rates = PTE.Engine.getMiningRatesPerMin(player, state);
     const taxMin = PTE.Engine.getTaxIncomePerMin(state, player.id);
     const taxPct = Math.min(100, (state.taxTimer / PTE.Config.TAX_TICK_SECONDS) * 100);
     const curTroops = PTE.Engine.getTotalTroops(player.troops);
     const maxTroops = PTE.Engine.getLordMaxTroops(player);
     const dailyGrant = PTE.Engine.getLordDailyChargeGrant(player);
     const maxStoredCharges = PTE.Engine.getLordMaxStoredCharges(player);
-    const armyPower = PTE.Engine.computeArmyPower(player, false);
+    const armyPower = PTE.Engine.computeArmyPower(player, false, state);
 
     let orePillsHtml = '';
     PTE.Config.MINERAL_ORDER.forEach(function (mId, idx) {
@@ -871,8 +875,8 @@
     }
 
     const headingText = isSeasonOnePreLaunch
-      ? '🌅 제1시즌 정식 개막 대기 중 (오프시즌 · 월요일 08:00 KST 개막)'
-      : '🌙 제' + state.season.number + '시즌 종료 · 오프시즌 정산 및 준비 기간 (일 22:00 ~ 월 08:00 KST)';
+      ? '🌅 제1시즌 정식 개막 대기 중 (주말 정비기간 · 월요일 08:00 KST 개막)'
+      : '🔧 제' + state.season.number + '시즌 종료 · 주말 자동 정비기간 (금 23:00 ~ 월 08:00 KST)';
     const nextSeasonLabel = isSeasonOnePreLaunch ? '제1시즌' : '제' + (state.season.number + 1) + '시즌';
 
     banner.innerHTML =
@@ -882,6 +886,7 @@
         '</div>' +
         '<div class="text-sub" style="font-size:12.5px;margin-top:2px;">' +
           nextSeasonLabel + ' 자동 개막까지 <b class="text-gold">' + fmtTime(offRem) + '</b> · ' + titleStatusText +
+          '<br/><span style="font-size:11.5px;color:#9bb8d3;">⚙️ 자동 정비 항목: 전시즌 정산 · 채굴/세금/무기/연구 소폭 밸런스 조정 · 스타트 본성 위치 랜덤 재배치</span>' +
         '</div>' +
       '</div>' +
       '<div class="offseason-actions">' +
@@ -1309,7 +1314,7 @@
     const typeInfo = PTE.Config.CASTLE_TYPES[selectedCfg.type];
     const player = PTE.Engine.getMyLord(state);
     const myUid = PTE.Engine.getMyLordId(state);
-    const playerPower = player ? PTE.Engine.computeArmyPower(player, false) : 0;
+    const playerPower = player ? PTE.Engine.computeArmyPower(player, false, state) : 0;
     const playerTroopsTotal = player ? PTE.Engine.getTotalTroops(player.troops) : 0;
     const animOn = !!(state.settings && state.settings.showBattleAnim);
     const isFinalDay = PTE.Engine.isFinalDayDoubleScore(state);
@@ -1507,7 +1512,7 @@
             '<span class="legend-item">🏯 소형 성 (10점/시)</span>' +
             '<span class="legend-item">👑 대형 성 (30점/시)</span>' +
             '<span class="legend-item">🔥🚩 제국에 도전한 자 (세금 2배)</span>' +
-            (isFinalDay ? '<span class="badge badge-crimson">🔥 결전의 날 (토 22:00~일 22:00) 영토 점수 2배!</span>' : '') +
+            (isFinalDay ? '<span class="badge badge-crimson">🔥 결전의 날 (목 23:00~금 23:00) 영토 점수 2배!</span>' : '') +
           '</div>' +
           '<div class="map-zoom-toolbar">' +
             '<span class="text-sub" style="font-size:11.5px;">' +
@@ -1600,7 +1605,7 @@
 
     const ratio = uiState.draftRatio || player.formationRatio;
     const previewDist = PTE.Engine.distributeTroops(maxTroops, ratio);
-    const allStats = PTE.Engine.computeAllUnitStats(player);
+    const allStats = PTE.Engine.computeAllUnitStats(player, state);
 
     let slidersHtml = '';
     PTE.Config.UNIT_ORDER.forEach(function (u) {
@@ -1724,8 +1729,77 @@
   // ========================
 
   // ========================
-  // 3-2. 탭 2-B: 수비 편성 (훈련소 최대 병력 150%+ 총량 · 점령지별 배치)
+  // 3-2. 탭 2-B: 수비 편성 (훈련소 최대 병력 150%+ 총량 · 전략 일괄 배치 · 점령지별 배치)
   // ========================
+
+  const DEFENSE_PLAN_STORAGE_KEY = 'pte_defense_plan_v1';
+  const MAIN_RATIO_PRESETS = [30, 40, 50, 60, 70, 80, 100];
+
+  function getDefensePlan() {
+    if (!uiState.defensePlan) {
+      let loaded = null;
+      try {
+        const raw = global.localStorage.getItem(DEFENSE_PLAN_STORAGE_KEY);
+        if (raw) loaded = JSON.parse(raw);
+      } catch (e) { /* ignore */ }
+      uiState.defensePlan = {
+        mainCastleId: loaded && typeof loaded.mainCastleId === 'string' ? loaded.mainCastleId : null,
+        mainRatioPct: loaded && typeof loaded.mainRatioPct === 'number' && !isNaN(loaded.mainRatioPct)
+          ? Math.max(10, Math.min(100, Math.round(loaded.mainRatioPct)))
+          : 60,
+        zeroCastleIds: loaded && loaded.zeroCastleIds && typeof loaded.zeroCastleIds === 'object'
+          ? Object.assign({}, loaded.zeroCastleIds)
+          : {}
+      };
+    }
+    return uiState.defensePlan;
+  }
+
+  function saveDefensePlan() {
+    try {
+      global.localStorage.setItem(DEFENSE_PLAN_STORAGE_KEY, JSON.stringify(getDefensePlan()));
+    } catch (e) { /* ignore */ }
+  }
+
+  /**
+   * 정확히 합계가 total이 되는 보/기/궁 정수 분배 (Hamilton 최대잔여법 — +1 초과 버그 원천 방지)
+   */
+  function distributeExactTriplet(total, ratio) {
+    const t = Math.max(0, Math.round(Number(total) || 0));
+    if (t <= 0) return { infantry: 0, cavalry: 0, archer: 0 };
+    const r = ratio || { infantry: 34, cavalry: 33, archer: 33 };
+    const weights = {
+      infantry: Math.max(0, Number(r.infantry) || 0),
+      cavalry: Math.max(0, Number(r.cavalry) || 0),
+      archer: Math.max(0, Number(r.archer) || 0)
+    };
+    let wSum = weights.infantry + weights.cavalry + weights.archer;
+    if (wSum <= 0) {
+      weights.infantry = 1;
+      weights.cavalry = 1;
+      weights.archer = 1;
+      wSum = 3;
+    }
+
+    const out = { infantry: 0, cavalry: 0, archer: 0 };
+    const rems = [];
+    let assigned = 0;
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const exact = (t * weights[u]) / wSum;
+      const fl = Math.floor(exact);
+      out[u] = fl;
+      assigned += fl;
+      if (weights[u] > 0) {
+        rems.push({ u: u, rem: exact - fl });
+      }
+    });
+    rems.sort(function (a, b) { return b.rem - a.rem; });
+    let leftover = t - assigned;
+    for (let i = 0; i < leftover && i < rems.length; i++) {
+      out[rems[i].u] += 1;
+    }
+    return out;
+  }
 
   function getDefenseDraft(state, castleId) {
     const rt = state.castles[castleId];
@@ -1746,9 +1820,13 @@
     if (castleId) delete uiState.defenseDrafts[castleId];
   }
 
-  function clearAllDefenseDrafts() {
+  function clearAllDefenseDrafts(keepPlan) {
     uiState.defenseDrafts = {};
     uiState.focusedDefenseCastleId = null;
+    if (!keepPlan) {
+      uiState.defensePlan = { mainCastleId: null, mainRatioPct: 60, zeroCastleIds: {} };
+      saveDefensePlan();
+    }
   }
 
   function pruneDefenseDrafts(state) {
@@ -1762,6 +1840,19 @@
     Object.keys(uiState.defenseDrafts).forEach(function (cId) {
       if (!ownedMap[cId]) delete uiState.defenseDrafts[cId];
     });
+    const plan = getDefensePlan();
+    let planChanged = false;
+    if (plan.mainCastleId && !ownedMap[plan.mainCastleId]) {
+      plan.mainCastleId = null;
+      planChanged = true;
+    }
+    Object.keys(plan.zeroCastleIds || {}).forEach(function (cId) {
+      if (!ownedMap[cId]) {
+        delete plan.zeroCastleIds[cId];
+        planChanged = true;
+      }
+    });
+    if (planChanged) saveDefensePlan();
   }
 
   function getDefenseDraftTotals(state) {
@@ -1769,15 +1860,34 @@
     const myUid = PTE.Engine.getMyLordId(state);
     const summary = PTE.Engine.getLordGarrisonSummary(state, myUid);
     let draftTotalTarget = 0;
+    let dirtyCount = 0;
     summary.ownedCastles.forEach(function (cfg) {
       const d = getDefenseDraft(state, cfg.id);
       draftTotalTarget += PTE.Engine.getTotalTroops(d);
+      if (isCastleDraftDirty(state, cfg.id)) dirtyCount++;
     });
     return {
       summary: summary,
       draftTotalTarget: draftTotalTarget,
-      draftRemainingPool: Math.max(0, summary.totalLimit - draftTotalTarget)
+      draftRemainingPool: Math.max(0, summary.totalLimit - draftTotalTarget),
+      dirtyCount: dirtyCount
     };
+  }
+
+  function collectAllDefenseDrafts(state) {
+    pruneDefenseDrafts(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    const owned = myUid ? PTE.Engine.getLordOwnedCaptureableCastles(state, myUid) : [];
+    const map = {};
+    owned.forEach(function (cfg) {
+      const d = getDefenseDraft(state, cfg.id);
+      map[cfg.id] = {
+        infantry: Math.max(0, Math.round(Number(d.infantry) || 0)),
+        cavalry: Math.max(0, Math.round(Number(d.cavalry) || 0)),
+        archer: Math.max(0, Math.round(Number(d.archer) || 0))
+      };
+    });
+    return map;
   }
 
   function isCastleDraftDirty(state, castleId) {
@@ -1788,12 +1898,195 @@
     return d.infantry !== s.infantry || d.cavalry !== s.cavalry || d.archer !== s.archer;
   }
 
+  function toggleDefenseMainCastle(state, castleId) {
+    const myUid = PTE.Engine.getMyLordId(state);
+    if (!myUid || !state.castles[castleId] || state.castles[castleId].ownerId !== myUid) {
+      return { ok: false, msg: '아군이 점령 중인 성만 주요 거점으로 지정할 수 있습니다.' };
+    }
+    const plan = getDefensePlan();
+    const name = PTE.Engine.getCastleName(state, castleId);
+    if (plan.mainCastleId === castleId) {
+      plan.mainCastleId = null;
+      saveDefensePlan();
+      return { ok: true, msg: '[' + name + '] 주요 거점 지정을 해제했습니다.' };
+    }
+    plan.mainCastleId = castleId;
+    if (plan.zeroCastleIds[castleId]) {
+      delete plan.zeroCastleIds[castleId];
+    }
+    saveDefensePlan();
+    return {
+      ok: true,
+      msg: '⭐ [' + name + ']을(를) 주요 거점으로 지정했습니다! 비율을 선택한 뒤 [자동 균등 분배]를 눌러주세요.'
+    };
+  }
+
+  function toggleDefenseZeroCastle(state, castleId) {
+    const myUid = PTE.Engine.getMyLordId(state);
+    if (!myUid || !state.castles[castleId] || state.castles[castleId].ownerId !== myUid) {
+      return { ok: false, msg: '아군이 점령 중인 성만 수비 0 지정할 수 있습니다.' };
+    }
+    const plan = getDefensePlan();
+    const name = PTE.Engine.getCastleName(state, castleId);
+    if (plan.zeroCastleIds[castleId]) {
+      delete plan.zeroCastleIds[castleId];
+      saveDefensePlan();
+      return { ok: true, msg: '[' + name + '] 수비 0 지정을 해제했습니다.' };
+    }
+    plan.zeroCastleIds[castleId] = true;
+    if (plan.mainCastleId === castleId) {
+      plan.mainCastleId = null;
+    }
+    const d = getDefenseDraft(state, castleId);
+    d.infantry = 0;
+    d.cavalry = 0;
+    d.archer = 0;
+    saveDefensePlan();
+    return {
+      ok: true,
+      msg: '🚫 [' + name + ']을(를) 수비 0 지정했습니다. [자동 균등 분배] 후 [전체 일괄 저장]을 눌러 적용하세요.'
+    };
+  }
+
+  function setDefenseMainRatioPct(pct) {
+    const plan = getDefensePlan();
+    plan.mainRatioPct = Math.max(10, Math.min(100, Math.round(Number(pct) || 60)));
+    saveDefensePlan();
+    return plan.mainRatioPct;
+  }
+
+  /**
+   * 전략 일괄 배치:
+   * 1) [수비 0 지정] 거점 → 0명
+   * 2) [주요 거점] → 전체 수비 한도 × 선택 비율 (단, 해당 성 상한선 초과 불가)
+   * 3) 설정되지 않은 나머지 영토들 → 잔여 수비 총량을 각 성 상한 내에서 균등 분배
+   */
+  function applyDefenseStrategicDistribute(state) {
+    const player = PTE.Engine.getMyLord(state);
+    const myUid = PTE.Engine.getMyLordId(state);
+    if (!player || !myUid) return { ok: false, msg: '영주 정보를 찾을 수 없습니다.' };
+
+    pruneDefenseDrafts(state);
+    const plan = getDefensePlan();
+    const summary = PTE.Engine.getLordGarrisonSummary(state, myUid);
+    const owned = summary.ownedCastles;
+    if (owned.length === 0) {
+      return { ok: false, msg: '분배할 점령지가 없습니다.' };
+    }
+
+    const totalLimit = summary.totalLimit;
+    const zeroList = [];
+    let mainCfg = null;
+    const restList = [];
+
+    owned.forEach(function (cfg) {
+      if (plan.zeroCastleIds[cfg.id]) {
+        zeroList.push(cfg);
+      } else if (plan.mainCastleId === cfg.id) {
+        mainCfg = cfg;
+      } else {
+        restList.push(cfg);
+      }
+    });
+
+    function pickPreferredRatio(castleId) {
+      const d = getDefenseDraft(state, castleId);
+      if (PTE.Engine.getTotalTroops(d) > 0) return d;
+      const rt = state.castles[castleId];
+      if (rt && rt.garrison && rt.garrison.target && PTE.Engine.getTotalTroops(rt.garrison.target) > 0) {
+        return rt.garrison.target;
+      }
+      return player.formationRatio || { infantry: 34, cavalry: 33, archer: 33 };
+    }
+
+    // 1) 수비 0 지정 거점 초기화
+    zeroList.forEach(function (cfg) {
+      uiState.defenseDrafts[cfg.id] = { infantry: 0, cavalry: 0, archer: 0 };
+    });
+
+    // 2) 주요 거점 배정 (성별 주둔 상한선 준수)
+    let assignedMain = 0;
+    let mainWasCapped = false;
+    if (mainCfg) {
+      const mainCap = PTE.Engine.getCastleGarrisonCap(player, mainCfg);
+      const desired = Math.round(totalLimit * (plan.mainRatioPct / 100));
+      assignedMain = Math.min(mainCap, totalLimit, Math.max(0, desired));
+      mainWasCapped = desired > mainCap;
+      const ratio = pickPreferredRatio(mainCfg.id);
+      uiState.defenseDrafts[mainCfg.id] = distributeExactTriplet(assignedMain, ratio);
+    }
+
+    // 3) 나머지 설정 안 된 영토 균등 분배 (Water-filling으로 각 성 주둔 상한 준수)
+    let remainingPool = Math.max(0, totalLimit - assignedMain);
+    const restAlloc = {};
+    const restCap = {};
+    restList.forEach(function (cfg) {
+      restAlloc[cfg.id] = 0;
+      restCap[cfg.id] = PTE.Engine.getCastleGarrisonCap(player, cfg);
+    });
+
+    let active = restList.slice();
+    while (remainingPool > 0 && active.length > 0) {
+      const share = Math.floor(remainingPool / active.length);
+      if (share <= 0) {
+        for (let i = 0; i < active.length && remainingPool > 0; i++) {
+          const cId = active[i].id;
+          if (restAlloc[cId] < restCap[cId]) {
+            restAlloc[cId] += 1;
+            remainingPool -= 1;
+          }
+        }
+        break;
+      }
+      const nextActive = [];
+      let progress = 0;
+      for (let i = 0; i < active.length; i++) {
+        const cId = active[i].id;
+        const room = Math.max(0, restCap[cId] - restAlloc[cId]);
+        const add = Math.min(room, share);
+        if (add > 0) {
+          restAlloc[cId] += add;
+          remainingPool -= add;
+          progress += add;
+        }
+        if (restAlloc[cId] < restCap[cId]) {
+          nextActive.push(active[i]);
+        }
+      }
+      if (progress <= 0) break;
+      active = nextActive;
+    }
+
+    let restTotalAssigned = 0;
+    restList.forEach(function (cfg) {
+      const ratio = pickPreferredRatio(cfg.id);
+      uiState.defenseDrafts[cfg.id] = distributeExactTriplet(restAlloc[cfg.id], ratio);
+      restTotalAssigned += restAlloc[cfg.id];
+    });
+
+    const parts = [];
+    if (mainCfg) {
+      parts.push('⭐ 주요 [' + PTE.Engine.getCastleName(state, mainCfg.id) + '] ' + fmt(assignedMain) + '명' + (mainWasCapped ? '(상한 적용)' : ''));
+    }
+    if (zeroList.length > 0) {
+      parts.push('🚫 수비 0 지정 ' + zeroList.length + '곳');
+    }
+    if (restList.length > 0) {
+      parts.push('⚖️ 나머지 ' + restList.length + '곳 균등 ' + fmt(restTotalAssigned) + '명');
+    }
+
+    return {
+      ok: true,
+      msg: '자동 분배 완료! ' + parts.join(' · ') + ' — 상단 [💾 전체 일괄 저장]을 눌러 확정하세요.'
+    };
+  }
+
   function updateDefenseDraftUnit(state, castleId, unitId, rawValue) {
     const player = PTE.Engine.getMyLord(state);
     const myUid = PTE.Engine.getMyLordId(state);
     const cfg = PTE.Engine.getCastleConfig(castleId);
     if (!player || !cfg || !state.castles[castleId] || state.castles[castleId].ownerId !== myUid) {
-      return { clamped: 0, wasBlocked: false };
+      return { clamped: 0, wasBlocked: false, blockReason: null };
     }
     const totals = getDefenseDraftTotals(state);
     const d = getDefenseDraft(state, castleId);
@@ -1814,14 +2107,32 @@
     const clamped = Math.min(parsed, maxAllowed);
     d[unitId] = clamped;
 
-    return { clamped: clamped, maxAllowed: maxAllowed, wasBlocked: parsed > clamped };
+    // 수비 0 지정된 성에 병력을 직접 입력하면 0 지정 자동 해제
+    if (clamped > 0) {
+      const plan = getDefensePlan();
+      if (plan.zeroCastleIds[castleId]) {
+        delete plan.zeroCastleIds[castleId];
+        saveDefensePlan();
+      }
+    }
+
+    let blockReason = null;
+    if (parsed > clamped) {
+      if (maxByGlobalPool < maxByCastleCap) {
+        blockReason = '전체 수비 총량 한도(' + fmt(totals.summary.totalLimit) + '명) 도달 — 다른 성을 줄이거나 [자동 균등 분배]를 사용해 주세요.';
+      } else {
+        blockReason = '이 성의 주둔 상한(' + fmt(castleCap) + '명) 도달 — 다른 병종을 줄여야 늘릴 수 있습니다.';
+      }
+    }
+
+    return { clamped: clamped, maxAllowed: maxAllowed, wasBlocked: parsed > clamped, blockReason: blockReason };
   }
 
   function applyDefensePreset(state, castleId, mode) {
     const player = PTE.Engine.getMyLord(state);
     const myUid = PTE.Engine.getMyLordId(state);
     const cfg = PTE.Engine.getCastleConfig(castleId);
-    if (!player || !cfg || !state.castles[castleId] || state.castles[castleId].ownerId !== myUid) return;
+    if (!player || !cfg || !state.castles[castleId] || state.castles[castleId].ownerId !== myUid) return null;
 
     const totals = getDefenseDraftTotals(state);
     const d = getDefenseDraft(state, castleId);
@@ -1834,44 +2145,41 @@
       d.infantry = 0;
       d.cavalry = 0;
       d.archer = 0;
-      return;
+      return { ok: true };
     }
 
     if (mode === 'even') {
       const targetTotal = curSum > 0 ? Math.min(curSum, maxAllowedHere) : maxAllowedHere;
-      const base = Math.floor(targetTotal / 3);
-      const rem = targetTotal - base * 3;
-      d.infantry = base + (rem >= 1 ? 1 : 0);
-      d.cavalry = base + (rem >= 2 ? 1 : 0);
-      d.archer = base;
-      return;
+      if (targetTotal <= 0) {
+        return { ok: false, warn: true, msg: '배치 가능한 남은 수비 한도가 0명입니다. 다른 성을 먼저 줄여주세요.' };
+      }
+      const resT = distributeExactTriplet(targetTotal, { infantry: 1, cavalry: 1, archer: 1 });
+      d.infantry = resT.infantry;
+      d.cavalry = resT.cavalry;
+      d.archer = resT.archer;
+      return { ok: true };
     }
 
     if (mode === 'fill') {
       if (maxAllowedHere <= 0) {
-        d.infantry = 0;
-        d.cavalry = 0;
-        d.archer = 0;
-        return;
+        return { ok: false, warn: true, msg: '남은 수비 병력 한도가 0명입니다! 다른 성의 병력을 먼저 줄이거나 [자동 균등 분배]를 사용해 주세요.' };
       }
-      if (curSum > 0) {
-        const inf = Math.round((d.infantry / curSum) * maxAllowedHere);
-        const cav = Math.round((d.cavalry / curSum) * maxAllowedHere);
-        const arc = Math.max(0, maxAllowedHere - inf - cav);
-        d.infantry = inf;
-        d.cavalry = cav;
-        d.archer = arc;
-      } else {
-        const base = Math.floor(maxAllowedHere / 3);
-        const rem = maxAllowedHere - base * 3;
-        d.infantry = base + (rem >= 1 ? 1 : 0);
-        d.cavalry = base + (rem >= 2 ? 1 : 0);
-        d.archer = base;
+      const plan = getDefensePlan();
+      if (plan.zeroCastleIds[castleId]) {
+        delete plan.zeroCastleIds[castleId];
+        saveDefensePlan();
       }
+      const ratio = curSum > 0 ? d : { infantry: 1, cavalry: 1, archer: 1 };
+      const resT = distributeExactTriplet(maxAllowedHere, ratio);
+      d.infantry = resT.infantry;
+      d.cavalry = resT.cavalry;
+      d.archer = resT.archer;
+      return { ok: true };
     }
+    return null;
   }
 
-  function patchDefenseLiveMetrics(state) {
+  function patchDefenseLiveMetrics(state, blockedCastleId, blockReason) {
     const container = document.getElementById('view-defense');
     const player = PTE.Engine.getMyLord(state);
     if (!container || !player) return;
@@ -1889,6 +2197,13 @@
       elRemain.className = 'defense-summary-val ' + (totals.draftRemainingPool > 0 ? 'text-emerald' : 'text-gold');
     }
     if (elCurrent) elCurrent.textContent = '현재 주둔 총원: ' + fmt(summary.totalCurrent) + '명';
+
+    const saveAllBtn = container.querySelector('[data-action="save-all-defense"]');
+    if (saveAllBtn) {
+      saveAllBtn.textContent = totals.dirtyCount > 0
+        ? '💾 전체 수비 편성 일괄 저장 (' + totals.dirtyCount + '곳 변경)'
+        : '💾 전체 수비 편성 일괄 저장';
+    }
 
     summary.ownedCastles.forEach(function (cfg) {
       const card = container.querySelector('[data-defense-card="' + cfg.id + '"]');
@@ -1913,6 +2228,17 @@
       if (statusEl) {
         statusEl.innerHTML = '현재 주둔 <b class="text-emerald">' + fmt(curSum) + '명</b> / 목표 <b class="text-gold">' + fmt(draftSum) + '명</b>' +
           (dirty ? ' <span class="badge badge-protected">미저장 (저장됨 ' + fmt(savedSum) + ')</span>' : '');
+      }
+
+      const warnEl = card.querySelector('[data-def-warn]');
+      if (warnEl) {
+        if (blockedCastleId === cfg.id && blockReason) {
+          warnEl.textContent = '⚠️ ' + blockReason;
+          warnEl.classList.remove('hidden');
+        } else if (blockedCastleId === null) {
+          warnEl.textContent = '';
+          warnEl.classList.add('hidden');
+        }
       }
 
       const fillEl = card.querySelector('[data-def-progress]');
@@ -1971,6 +2297,7 @@
     }
     const totals = getDefenseDraftTotals(state);
     const summary = totals.summary;
+    const plan = getDefensePlan();
     const maxTroops = PTE.Engine.getLordMaxTroops(player);
     const capResLv = (player.research && player.research.garrisonCapacity) || 0;
     const recResLv = (player.research && player.research.garrisonRecovery) || 0;
@@ -2008,6 +2335,64 @@
       return;
     }
 
+    // 전략 일괄 배치 패널 계산
+    const mainCfg = plan.mainCastleId
+      ? summary.ownedCastles.find(function (c) { return c.id === plan.mainCastleId; }) || null
+      : null;
+    let zeroCount = 0;
+    let restCount = 0;
+    summary.ownedCastles.forEach(function (c) {
+      if (plan.zeroCastleIds[c.id]) zeroCount++;
+      else if (!mainCfg || c.id !== mainCfg.id) restCount++;
+    });
+
+    let mainPreviewHtml = '';
+    if (mainCfg) {
+      const mainCap = PTE.Engine.getCastleGarrisonCap(player, mainCfg);
+      const rawDesired = Math.round(summary.totalLimit * (plan.mainRatioPct / 100));
+      const actualMain = Math.min(mainCap, summary.totalLimit, rawDesired);
+      const cappedNote = rawDesired > mainCap
+        ? ' <span class="text-gold">(성 상한 ' + fmt(mainCap) + '명 적용)</span>'
+        : '';
+      mainPreviewHtml =
+        '<div class="defense-ratio-row">' +
+          '<span class="defense-ratio-label">⭐ 주요 거점 배정 비율:</span>' +
+          '<div class="defense-ratio-pills">' +
+            MAIN_RATIO_PRESETS.map(function (pct) {
+              const active = plan.mainRatioPct === pct;
+              return '<button type="button" class="btn btn-xs ' + (active ? 'btn-gold' : '') + '" data-action="defense-set-main-ratio" data-ratio-pct="' + pct + '" ' + (isOffseason ? 'disabled' : '') + '>' + pct + '%</button>';
+            }).join('') +
+          '</div>' +
+          '<span class="defense-ratio-preview">예상 <b class="text-gold">' + fmt(actualMain) + '명</b>' + cappedNote + ' · 잔여 <b class="text-emerald">' + fmt(Math.max(0, summary.totalLimit - actualMain)) + '명</b></span>' +
+        '</div>';
+    } else {
+      mainPreviewHtml =
+        '<div class="text-sub" style="font-size:12px;margin-top:6px;">💡 아래 거점 카드에서 <b>[⭐ 주요 거점 지정]</b>을 누르면 비율(30~100%)을 선택해 병력을 집중할 수 있으며, 주요 거점 없이 <b>[🚫 수비 0 지정]</b>만 설정해 나머지 거점에 균등 분배할 수도 있습니다.</div>';
+    }
+
+    const strategyPanelHtml =
+      '<div class="panel panel-gold defense-strategy-panel">' +
+        '<div class="defense-strategy-head">' +
+          '<div>' +
+            '<h3 class="panel-title" style="margin:0 0 6px;"><span>🎯 전략 일괄 배치</span>' +
+              (totals.dirtyCount > 0 ? '<span class="badge badge-protected">미저장 ' + totals.dirtyCount + '곳</span>' : '<span class="badge badge-emerald">저장 동기화됨</span>') +
+            '</h3>' +
+            '<div class="defense-strategy-chips">' +
+              '<span class="badge ' + (mainCfg ? 'badge-gold' : '') + '">⭐ 주요 거점: ' + (mainCfg ? escapeHtml(PTE.Engine.getCastleName(state, mainCfg.id)) : '미지정') + '</span>' +
+              '<span class="badge ' + (zeroCount > 0 ? 'badge-protected' : '') + '">🚫 수비 0 지정: ' + zeroCount + '곳</span>' +
+              '<span class="badge badge-emerald">⚖️ 자동 균등 대상: ' + restCount + '곳</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        mainPreviewHtml +
+        '<div class="defense-strategy-actions">' +
+          '<button type="button" class="btn btn-emerald" data-action="defense-auto-distribute" ' + (isOffseason ? 'disabled' : '') + '>⚖️ 나머지 영토 자동 균등 분배</button>' +
+          '<button type="button" class="btn btn-gold" data-action="save-all-defense" ' + (isOffseason ? 'disabled' : '') + '>' +
+            (totals.dirtyCount > 0 ? '💾 전체 수비 편성 일괄 저장 (' + totals.dirtyCount + '곳 변경)' : '💾 전체 수비 편성 일괄 저장') +
+          '</button>' +
+        '</div>' +
+      '</div>';
+
     let cardsHtml = '';
     summary.ownedCastles.forEach(function (cfg) {
       const rt = state.castles[cfg.id];
@@ -2024,6 +2409,8 @@
       const draftSum = PTE.Engine.getTotalTroops(d);
       const dirty = isCastleDraftDirty(state, cfg.id);
       const isFocused = uiState.focusedDefenseCastleId === cfg.id;
+      const isMain = plan.mainCastleId === cfg.id;
+      const isZero = !!plan.zeroCastleIds[cfg.id];
       const pct = savedSum > 0 ? Math.min(100, (curSum / savedSum) * 100) : 0;
       const otherCastlesSum = Math.max(0, totals.draftTotalTarget - draftSum);
 
@@ -2051,15 +2438,27 @@
           '</div>';
       });
 
+      const roleClasses = (isMain ? 'is-main-castle ' : '') + (isZero ? 'is-zero-castle ' : '');
+
       cardsHtml +=
-        '<div class="panel panel-gold defense-castle-card ' + (isFocused ? 'focused ' : '') + (dirty ? 'dirty' : '') + '" data-defense-card="' + cfg.id + '" id="defense-card-' + cfg.id + '">' +
+        '<div class="panel panel-gold defense-castle-card ' + roleClasses + (isFocused ? 'focused ' : '') + (dirty ? 'dirty' : '') + '" data-defense-card="' + cfg.id + '" id="defense-card-' + cfg.id + '">' +
           '<h3 class="panel-title">' +
-            '<span>' + (cfg.type === 'grand' ? '👑 ' : '🏯 ') + escapeHtml(castleName) + '</span>' +
+            '<span>' + (isMain ? '⭐ ' : (cfg.type === 'grand' ? '👑 ' : '🏯 ')) + escapeHtml(castleName) + '</span>' +
             '<span class="badge ' + (cfg.type === 'grand' ? 'badge-gold' : '') + '">' + typeInfo.label + ' · 상한 ' + capPct + '% (' + fmt(cap) + '명)</span>' +
           '</h3>' +
+          '<div class="defense-role-bar">' +
+            '<button type="button" class="btn btn-xs ' + (isMain ? 'btn-gold' : '') + '" data-action="defense-toggle-main" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>' +
+              (isMain ? '⭐ 주요 거점 지정됨 (해제)' : '☆ 주요 거점 지정') +
+            '</button>' +
+            '<button type="button" class="btn btn-xs ' + (isZero ? 'btn-crimson' : '') + '" data-action="defense-toggle-zero" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>' +
+              (isZero ? '🚫 수비 0 지정됨 (해제)' : '🚫 수비 0 지정') +
+            '</button>' +
+          '</div>' +
           '<div class="defense-meta-row">' +
             '<span class="badge ' + (shieldRem > 0 ? 'badge-protected' : '') + '" data-def-shield>' + (shieldRem > 0 ? '🛡️ 보호막 ' + fmtTime(shieldRem) : '보호막 없음') + '</span>' +
             '<span class="badge badge-emerald">📯 충원 +' + rateHr + '명/시간' + (recResLv > 0 ? ' (연구 Lv.' + recResLv + ')' : '') + '</span>' +
+            (isMain ? '<span class="badge badge-gold">⭐ 주요 거점</span>' : '') +
+            (isZero ? '<span class="badge badge-crimson">🚫 수비 0</span>' : '') +
           '</div>' +
           '<div class="defense-status-box">' +
             '<div class="defense-status-top">' +
@@ -2069,13 +2468,14 @@
               '<span class="text-sub">성 상한 ' + fmt(cap) + '명</span>' +
             '</div>' +
             '<div class="progress-track"><div class="progress-fill" data-def-progress style="width:' + pct + '%"></div></div>' +
+            '<div class="defense-limit-warn hidden" data-def-warn></div>' +
           '</div>' +
           '<div class="defense-unit-rows">' + unitRowsHtml + '</div>' +
           '<div class="defense-btn-row">' +
             '<button type="button" class="btn btn-sm" data-action="defense-preset" data-preset-mode="even" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>⚖️ 균등 분배 (1:1:1)</button>' +
             '<button type="button" class="btn btn-sm" data-action="defense-preset" data-preset-mode="fill" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>⬆️ 남은 한도 최대 채우기</button>' +
             '<button type="button" class="btn btn-sm" data-action="defense-preset" data-preset-mode="reset" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>🧹 배치 초기화</button>' +
-            '<button type="button" class="btn btn-gold btn-sm" data-action="save-defense" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>💾 편성 저장</button>' +
+            '<button type="button" class="btn btn-gold btn-sm" data-action="save-defense" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>💾 이 성만 저장</button>' +
           '</div>' +
         '</div>';
     });
@@ -2083,8 +2483,9 @@
     container.innerHTML =
       buildMobileArmySubtabsHtml('defense') +
       summaryHtml +
+      strategyPanelHtml +
       '<div class="info-box" style="margin-bottom:14px;font-size:12px;color:var(--text-sub);">' +
-        '💡 <b>수비 충원 규칙</b>: <b>[편성 저장]</b> 시 목표 병력을 줄이면 현재 주둔 병력이 즉시 줄어들며, 목표를 늘리거나 병종을 교체한 신규 분량은 즉시 채워지지 않고 <b>시간당 충원 속도</b>에 맞춰 서서히 충원됩니다. 공격/광산용 병력과는 별도 관리됩니다.' +
+        '💡 <b>수비 충원 규칙</b>: 여러 성의 병력을 동시에 조정한 뒤 <b>[💾 전체 수비 편성 일괄 저장]</b>을 누르면 한 번에 안전하게 반영됩니다. 목표를 줄이면 즉시 감소하며, 늘린 분량은 시간당 충원 속도에 맞춰 서서히 채워집니다.' +
       '</div>' +
       '<div class="defense-cards-grid">' + cardsHtml + '</div>';
   }
@@ -2097,7 +2498,7 @@
       return;
     }
     const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
-    const rates = PTE.Engine.getMiningRatesPerMin(player);
+    const rates = PTE.Engine.getMiningRatesPerMin(player, state);
     const maxGlobal = PTE.Config.MINE_STAGES.length;
     const nextGlobal = PTE.Engine.getNextMineGlobalStage(player);
     const curTroops = PTE.Engine.getTotalTroops(player.troops);
@@ -2402,8 +2803,8 @@
       const pSlotLabel = pending.slotId === 'sub' ? pUnitCfg.subSlotName : (pSlotCfg ? pSlotCfg.name : pending.slotId);
       const curItem = player.equipment[pending.unitId][pending.slotId];
       const evalPending = PTE.Engine.evaluateItemAgainstEquipped(player, pending, autoCfg);
-      const curUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId);
-      const nextUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId, pending);
+      const curUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId, null, state);
+      const nextUnitStats = PTE.Engine.computeUnitStats(player, pending.unitId, pending, state);
       const powerDiff = nextUnitStats.unitPower - curUnitStats.unitPower;
       const diffBadge =
         powerDiff > 0 ? '<span class="badge badge-emerald craft-delta-badge">▲ 전투력 +' + fmt(powerDiff) + '</span>' :
@@ -2602,7 +3003,7 @@
         '</div>' +
       '</div>';
 
-    const uStats = PTE.Engine.computeUnitStats(player, unitId);
+    const uStats = PTE.Engine.computeUnitStats(player, unitId, null, state);
     const caps = PTE.Config.COMBAT_RULES.caps;
 
     function capBar(label, val, rawVal, maxCap) {
@@ -2709,7 +3110,7 @@
       if (cfg.category !== activeCat) return;
       const lv = player.research[rId] || 0;
       const isMax = lv >= cfg.maxLevel;
-      const cost = cfg.costAt(lv);
+      const cost = PTE.Engine.getResearchCost(state, rId, lv);
       const curText = cfg.effectFormatter ? cfg.effectFormatter(lv) : ('+' + (lv * cfg.bonusPerLevel) + cfg.unit);
       const nextText = isMax ? 'MAX' : (cfg.effectFormatter ? cfg.effectFormatter(lv + 1) : ('+' + ((lv + 1) * cfg.bonusPerLevel) + cfg.unit));
 
@@ -2818,7 +3219,7 @@
         '<div class="panel" style="text-align:center;padding:36px 20px;">' +
           '<div style="font-size:32px;margin-bottom:8px;">🏛️</div>' +
           '<div style="font-weight:700;color:var(--gold);margin-bottom:6px;">아직 종료된 시즌 기록이 없습니다</div>' +
-          '<p class="text-sub" style="margin:0;font-size:13px;">매주 일요일 22:00(KST) 시즌이 종료되면 참여 영주들의 최종 순위와 [제국의 황제] 등 5대 칭호 수상자가 이곳에 영구 등재됩니다.</p>' +
+          '<p class="text-sub" style="margin:0;font-size:13px;">매주 금요일 23:00(KST) 시즌이 종료되면 참여 영주들의 최종 순위와 [제국의 황제] 등 5대 칭호 수상자가 이곳에 영구 등재됩니다. 토·일은 자동 정비기간입니다.</p>' +
         '</div>';
     } else {
       state.hallOfFame.forEach(function (rec) {
@@ -2921,8 +3322,8 @@
           '📊 <b>통합 점수 산정 기준</b>: 영토 패권(소형 10점/시 · 대형 30점/시 · 결전의 날 2배) + 광산 돌파 보조 점수(구리 5 ~ 오리하르콘 60점/층 · 160층 만점 4,300점)' +
         '</div>' +
         '<div class="info-box" style="margin-top:12px;font-size:12px;color:var(--text-sub);">' +
-          '🌙 <b>오프시즌 안내</b>: 일요일 22:00 ~ 월요일 08:00 KST 동안 자원·점수·전투가 중단되며, <b>월요일 08:00</b>(남은 시간 ' + fmtTime(offRem) + ')에 자동으로 제' + (rec.seasonNumber + 1) + '시즌이 개막합니다.<br/>' +
-          '• 새 시즌 개막 시 영토·광산·재화·건물·장비·병력은 초기화되며, <b>나라/영주 이름·본성 위치·명예의 전당·직전 시즌 칭호</b>는 이월됩니다.' +
+          '🔧 <b>주말 자동 정비기간 안내</b>: 금요일 23:00 ~ 월요일 08:00 KST(토·일) 동안 자원·점수·전투가 중단되며, <b>월요일 08:00</b>(남은 시간 ' + fmtTime(offRem) + ')에 자동으로 제' + (rec.seasonNumber + 1) + '시즌이 개막합니다.<br/>' +
+          '• 주말 정비 시 <b>전시즌 정산 · 채굴/세금/무기/연구 소폭 밸런스 조정 · 스타트 본성 위치 랜덤 재배치</b>가 자동 진행되며, 영토·광산·재화·건물·장비·병력은 초기화되고 <b>나라/영주 이름·명예의 전당·직전 시즌 칭호</b>는 이월됩니다.' +
         '</div>';
     }
 
@@ -3841,7 +4242,7 @@
     const typeInfo = PTE.Config.CASTLE_TYPES[cfg.type];
     const player = PTE.Engine.getMyLord(state);
     const myUid = PTE.Engine.getMyLordId(state);
-    const playerPower = player ? PTE.Engine.computeArmyPower(player, false) : 0;
+    const playerPower = player ? PTE.Engine.computeArmyPower(player, false, state) : 0;
     const playerTroopsTotal = player ? PTE.Engine.getTotalTroops(player.troops) : 0;
     const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
     const isFinalDay = PTE.Engine.isFinalDayDoubleScore(state);
@@ -3974,7 +4375,7 @@
     const curText = cfg.effectFormatter ? cfg.effectFormatter(lv) : ('+' + (lv * cfg.bonusPerLevel) + cfg.unit);
     const nextText = isMax ? '최대 레벨 도달' : (cfg.effectFormatter ? cfg.effectFormatter(lv + 1) : ('+' + ((lv + 1) * cfg.bonusPerLevel) + cfg.unit));
     const maxText = cfg.effectFormatter ? cfg.effectFormatter(cfg.maxLevel) : ('+' + (cfg.maxLevel * cfg.bonusPerLevel) + cfg.unit);
-    const cost = cfg.costAt(lv);
+    const cost = PTE.Engine.getResearchCost(state, researchId, lv);
 
     const bodyHtml =
       '<div class="info-box" style="margin-bottom:10px;font-size:13px;">' + cfg.desc + '</div>' +
@@ -4077,8 +4478,13 @@
     openEquipSlotInfoSheet: openEquipSlotInfoSheet,
     openResearchInfoSheet: openResearchInfoSheet,
     getDefenseDraft: getDefenseDraft,
+    collectAllDefenseDrafts: collectAllDefenseDrafts,
     clearDefenseDraft: clearDefenseDraft,
     clearAllDefenseDrafts: clearAllDefenseDrafts,
+    toggleDefenseMainCastle: toggleDefenseMainCastle,
+    toggleDefenseZeroCastle: toggleDefenseZeroCastle,
+    setDefenseMainRatioPct: setDefenseMainRatioPct,
+    applyDefenseStrategicDistribute: applyDefenseStrategicDistribute,
     updateDefenseDraftUnit: updateDefenseDraftUnit,
     applyDefensePreset: applyDefensePreset,
     patchDefenseLiveMetrics: patchDefenseLiveMetrics,

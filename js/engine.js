@@ -570,9 +570,116 @@
       ok: true,
       garrison: {
         target: cloneTroops(g.target),
-        current: cloneTroops(g.current)
+        current: cloneTroops(g.current),
+        currentExact: cloneTroops(g.currentExact),
+        lastRecoveredAtSec: g.lastRecoveredAtSec
       },
       msg: '[' + getCastleName(state, castleId) + '] 수비 편성 저장 완료! 목표 ' + nextSum + '명 / 현재 ' + curSum + '명' + extraNote
+    };
+  }
+
+  /**
+   * 점령지 전체 수비 편성 일괄 저장 (원자적 트랜잭션용):
+   * - 줄이는 성을 먼저 저장해야 하는 순서 제약을 없애고 모든 점령지 초안을 한 번에 검증·저장
+   */
+  function setAllCastleGarrisons(state, lordId, targetMap) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+
+    const lord = state.lords[lordId];
+    if (!lord) return { ok: false, msg: '영주 정보를 찾을 수 없습니다.' };
+
+    const owned = getLordOwnedCaptureableCastles(state, lordId);
+    if (owned.length === 0) {
+      return { ok: false, msg: '수비 편성할 점령지가 없습니다.' };
+    }
+
+    const nowSec = state.season.elapsedSeconds;
+    const totalLimit = getLordMaxGarrisonPool(lord);
+    const parsedByCastle = {};
+    let grandTotal = 0;
+
+    for (let i = 0; i < owned.length; i++) {
+      const cfg = owned[i];
+      recoverCastleGarrison(state, cfg.id, nowSec);
+      const g = ensureCastleGarrisonObject(state, cfg.id);
+      const src = targetMap && targetMap[cfg.id] ? targetMap[cfg.id] : g.target;
+      const nextT = {
+        infantry: Math.max(0, Math.round(Number(src && src.infantry) || 0)),
+        cavalry: Math.max(0, Math.round(Number(src && src.cavalry) || 0)),
+        archer: Math.max(0, Math.round(Number(src && src.archer) || 0))
+      };
+      const nextSum = getTotalTroops(nextT);
+      const castleCap = getCastleGarrisonCap(lord, cfg);
+      if (nextSum > castleCap) {
+        return {
+          ok: false,
+          msg: '[' + getCastleName(state, cfg.id) + '] 성별 주둔 상한(' + castleCap + '명)을 초과할 수 없습니다! (입력 합계: ' + nextSum + '명)'
+        };
+      }
+      parsedByCastle[cfg.id] = nextT;
+      grandTotal += nextSum;
+    }
+
+    if (grandTotal > totalLimit) {
+      return {
+        ok: false,
+        msg: '전체 수비 총량 한도(' + totalLimit + '명)를 초과합니다! (전체 입력 합계: ' + grandTotal + '명)'
+      };
+    }
+
+    const savedGarrisons = {};
+    let totalCurrent = 0;
+    let totalNeedsRecovery = 0;
+    let changedCount = 0;
+
+    owned.forEach(function (cfg) {
+      const rt = state.castles[cfg.id];
+      const g = ensureCastleGarrisonObject(state, cfg.id);
+      const nextT = parsedByCastle[cfg.id];
+      const wasDiff =
+        g.target.infantry !== nextT.infantry ||
+        g.target.cavalry !== nextT.cavalry ||
+        g.target.archer !== nextT.archer;
+      if (wasDiff) changedCount++;
+
+      let curSum = 0;
+      PTE.Config.UNIT_ORDER.forEach(function (u) {
+        g.target[u] = nextT[u];
+        g.currentExact[u] = Math.min(g.currentExact[u], nextT[u]);
+        g.current[u] = Math.min(nextT[u], Math.floor(g.currentExact[u] + 1e-6));
+        curSum += g.current[u];
+        totalNeedsRecovery += Math.max(0, nextT[u] - g.current[u]);
+      });
+      g.lastRecoveredAtSec = nowSec;
+      const nextSum = getTotalTroops(nextT);
+      rt.garrisonReadiness = nextSum > 0 ? clamp(curSum / nextSum, 0, 1) : 1.0;
+      totalCurrent += curSum;
+
+      savedGarrisons[cfg.id] = {
+        target: cloneTroops(g.target),
+        current: cloneTroops(g.current),
+        currentExact: cloneTroops(g.currentExact),
+        lastRecoveredAtSec: g.lastRecoveredAtSec
+      };
+    });
+
+    if (grandTotal >= 1) {
+      const tut = syncTutorialForSeason(state, lord);
+      tut.garrisonSavedOnce = true;
+    }
+
+    const extraNote = totalNeedsRecovery > 0
+      ? ' (신규/변경분 ' + totalNeedsRecovery + '명은 시간당 충원 속도로 서서히 충원됩니다)'
+      : '';
+
+    return {
+      ok: true,
+      garrisons: savedGarrisons,
+      totalTarget: grandTotal,
+      totalCurrent: totalCurrent,
+      changedCount: changedCount,
+      msg: '전체 점령지(' + owned.length + '곳) 수비 편성 일괄 저장 완료! 총 목표 ' + grandTotal + '명 / 현재 ' + totalCurrent + '명' + extraNote
     };
   }
 
@@ -632,20 +739,153 @@
     return list;
   }
 
-  function getTaxMultiplier(lord) {
+  function getSeasonBalancePatch(state) {
+    const raw = state && state.season ? state.season.balancePatch : null;
+    if (PTE.State && typeof PTE.State.normalizeBalancePatch === 'function') {
+      return PTE.State.normalizeBalancePatch(raw);
+    }
+    return {
+      seasonNumber: (state && state.season && state.season.number) || 1,
+      miningPct: (raw && Number(raw.miningPct)) || 0,
+      taxPct: (raw && Number(raw.taxPct)) || 0,
+      weaponStatPct: (raw && Number(raw.weaponStatPct)) || 0,
+      researchCostPct: (raw && Number(raw.researchCostPct)) || 0,
+      relocatedCapitals: !!(raw && raw.relocatedCapitals),
+      appliedAtMs: (raw && raw.appliedAtMs) || null
+    };
+  }
+
+  function formatSeasonBalancePatchSummary(patch) {
+    const p = patch || {};
+    const parts = [];
+    function fmtSigned(label, v) {
+      if (!v) return;
+      parts.push(label + ' ' + (v > 0 ? '+' + v : String(v)) + '%');
+    }
+    fmtSigned('채굴량', p.miningPct || 0);
+    fmtSigned('세금', p.taxPct || 0);
+    fmtSigned('무기 스탯', p.weaponStatPct || 0);
+    fmtSigned('연구 비용', p.researchCostPct || 0);
+    return parts.length > 0 ? parts.join(' · ') : '표준 밸런스 (변동 없음)';
+  }
+
+  function generateSeasonBalancePatch(seasonNumber, nowMs) {
+    const cfg = PTE.Config.SEASON_BALANCE_PATCH_CONFIG || {
+      miningPctOptions: [-4, -2, 0, 2, 4, 6, 8],
+      taxPctOptions: [-4, -2, 0, 2, 4, 6, 8],
+      weaponStatPctOptions: [-4, -2, 0, 2, 4, 6],
+      researchCostPctOptions: [-8, -6, -4, -2, 0, 2, 4]
+    };
+    function pick(arr) {
+      return arr[Math.floor(Math.random() * arr.length)];
+    }
+
+    let miningPct = 0;
+    let taxPct = 0;
+    let weaponStatPct = 0;
+    let researchCostPct = 0;
+
+    // 과도한 전체 너프/인플레를 피하면서 매 시즌 신선한 소폭 밸런스 조정 생성
+    for (let attempt = 0; attempt < 24; attempt++) {
+      miningPct = pick(cfg.miningPctOptions);
+      taxPct = pick(cfg.taxPctOptions);
+      weaponStatPct = pick(cfg.weaponStatPctOptions);
+      researchCostPct = pick(cfg.researchCostPctOptions);
+      const changedCount =
+        (miningPct !== 0 ? 1 : 0) +
+        (taxPct !== 0 ? 1 : 0) +
+        (weaponStatPct !== 0 ? 1 : 0) +
+        (researchCostPct !== 0 ? 1 : 0);
+      const netEco = miningPct + taxPct - researchCostPct; // 높을수록 성장 친화
+      if (changedCount >= 2 && netEco >= -2 && netEco <= 14) {
+        break;
+      }
+    }
+
+    return {
+      seasonNumber: Math.max(1, Math.floor(seasonNumber || 1)),
+      miningPct: miningPct,
+      taxPct: taxPct,
+      weaponStatPct: weaponStatPct,
+      researchCostPct: researchCostPct,
+      relocatedCapitals: true,
+      appliedAtMs: typeof nowMs === 'number' ? nowMs : Date.now()
+    };
+  }
+
+  /**
+   * 주말 정비: 참여 영주들의 본성(스타트 위치)을 8개 본성 자리 중 무작위 재배치
+   * - 가능한 한 모든 영주가 직전 시즌과 다른 본성 자리로 이동하도록 셔플
+   */
+  function assignShuffledCapitals(lordsMap) {
+    const uids = Object.keys(lordsMap || {}).filter(function (uid) {
+      return !!(lordsMap[uid] && lordsMap[uid].capitalId);
+    });
+    const slots = PTE.Config.CAPITAL_SLOTS.slice();
+    const assignment = {};
+    if (uids.length === 0) return assignment;
+
+    function shuffleCopy(arr) {
+      const a = arr.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = a[i];
+        a[i] = a[j];
+        a[j] = tmp;
+      }
+      return a;
+    }
+
+    let bestSlots = slots;
+    let bestSameCount = Infinity;
+
+    for (let tries = 0; tries < 20; tries++) {
+      const cand = shuffleCopy(slots);
+      let sameCount = 0;
+      for (let i = 0; i < uids.length; i++) {
+        if (cand[i] && lordsMap[uids[i]].capitalId === cand[i].capitalId) {
+          sameCount++;
+        }
+      }
+      if (sameCount < bestSameCount) {
+        bestSameCount = sameCount;
+        bestSlots = cand;
+        if (sameCount === 0) break;
+      }
+    }
+
+    for (let i = 0; i < uids.length; i++) {
+      assignment[uids[i]] = bestSlots[i] || slots[i % slots.length];
+    }
+    return assignment;
+  }
+
+  function getResearchCost(state, researchId, currentLevel) {
+    const cfg = PTE.Config.RESEARCH_CONFIG[researchId];
+    if (!cfg) return 0;
+    const base = cfg.costAt(currentLevel || 0);
+    const patch = getSeasonBalancePatch(state);
+    return Math.max(100, Math.round(base * (1 + (patch.researchCostPct || 0) / 100)));
+  }
+
+  function getTaxMultiplier(lord, state) {
     const lv = lord.research.taxIncome || 0;
     const researchPct = lv * PTE.Config.RESEARCH_CONFIG.taxIncome.bonusPerLevel;
     const buff = getLordActiveTitleBuff(lord);
     const titlePct = buff ? (buff.taxBonusPct || 0) : 0;
-    return 1 + (researchPct + titlePct) / 100;
+    const patch = getSeasonBalancePatch(state);
+    const seasonMult = 1 + (patch.taxPct || 0) / 100;
+    return (1 + (researchPct + titlePct) / 100) * seasonMult;
   }
 
-  function getMiningMultiplier(lord) {
+  function getMiningMultiplier(lord, state) {
     const lv = lord.research.miningYield || 0;
     const researchPct = lv * PTE.Config.RESEARCH_CONFIG.miningYield.bonusPerLevel;
     const buff = getLordActiveTitleBuff(lord);
     const titlePct = buff ? (buff.miningBonusPct || 0) : 0;
-    return 1 + (researchPct + titlePct) / 100;
+    const patch = getSeasonBalancePatch(state);
+    const seasonMult = 1 + (patch.miningPct || 0) / 100;
+    return (1 + (researchPct + titlePct) / 100) * seasonMult;
   }
 
   function getDefenseRecoveryMultiplier(lord) {
@@ -699,7 +939,7 @@
       }
       base += cTax;
     });
-    return Math.round(base * getTaxMultiplier(lord));
+    return Math.round(base * getTaxMultiplier(lord, state));
   }
 
   function getTaxIncomePerMin(state, lordId) {
@@ -719,7 +959,7 @@
       if (!lord) return;
 
       const basePerSec = PTE.Config.CASTLE_TYPES[cfg.type].taxPerTick / tickSec;
-      const mult = getTaxMultiplier(lord);
+      const mult = getTaxMultiplier(lord, state);
       const totalSec = tEnd - tStart;
 
       let buffOverlap = 0;
@@ -738,8 +978,8 @@
     });
   }
 
-  function getMiningRatesPerMin(lord) {
-    const mult = getMiningMultiplier(lord);
+  function getMiningRatesPerMin(lord, state) {
+    const mult = getMiningMultiplier(lord, state);
     const rates = {};
     PTE.Config.MINERAL_ORDER.forEach(function (mId) {
       const cleared = (lord.mineCleared && lord.mineCleared[mId]) || 0;
@@ -900,10 +1140,12 @@
     return Math.round(Math.sqrt(dps * ehp) * 1.05);
   }
 
-  function computeUnitStats(lord, unitId, overrideItem) {
+  function computeUnitStats(lord, unitId, overrideItem, state) {
     const base = PTE.Config.UNIT_TYPES[unitId];
     const equipSet = lord.equipment[unitId] || {};
     const research = lord.research || {};
+    const seasonPatch = getSeasonBalancePatch(state);
+    const weaponStatMult = 1 + (seasonPatch.weaponStatPct || 0) / 100;
 
     const infShieldLv = unitId === 'infantry' ? (research.infantryShield || 0) : 0;
     const cavArmorLv = unitId === 'cavalry' ? (research.cavalryArmor || 0) : 0;
@@ -933,7 +1175,10 @@
       }
       if (!item) return;
 
-      if (item.mainStats.atk) flatAtk += item.mainStats.atk;
+      if (item.mainStats.atk) {
+        const atkMult = slot.category === 'attack' ? weaponStatMult : 1;
+        flatAtk += item.mainStats.atk * atkMult;
+      }
       if (item.mainStats.def) {
         // 기병 마갑 방어력 효율 +8%/Lv (중갑 기마술)
         const defMult = (unitId === 'cavalry' && slot.id === 'sub') ? (1 + cavArmorLv * 0.08) : 1;
@@ -1000,16 +1245,16 @@
     return stats;
   }
 
-  function computeAllUnitStats(lord) {
+  function computeAllUnitStats(lord, state) {
     return {
-      infantry: computeUnitStats(lord, 'infantry'),
-      cavalry: computeUnitStats(lord, 'cavalry'),
-      archer: computeUnitStats(lord, 'archer')
+      infantry: computeUnitStats(lord, 'infantry', null, state),
+      cavalry: computeUnitStats(lord, 'cavalry', null, state),
+      archer: computeUnitStats(lord, 'archer', null, state)
     };
   }
 
-  function computeArmyPower(lord, useMaxTroops) {
-    const stats = computeAllUnitStats(lord);
+  function computeArmyPower(lord, useMaxTroops, state) {
+    const stats = computeAllUnitStats(lord, state);
     const troops = useMaxTroops
       ? distributeTroops(getLordMaxTroops(lord), lord.formationRatio)
       : lord.troops;
@@ -1392,7 +1637,7 @@
       if (state.season.number === 1 && !state.season.pendingSettlement) {
         return { ok: false, msg: '제1시즌 개막 대기(오프시즌) 중입니다. 월요일 08:00(KST) 정식 개막을 기다려 주세요.' };
       }
-      return { ok: false, msg: '현재 오프시즌(일 22:00 ~ 월 08:00 정산 기간)입니다. 월요일 08:00 새 시즌 개막을 기다려 주세요.' };
+      return { ok: false, msg: '현재 주말 정비기간(금 23:00 ~ 월 08:00 오프시즌)입니다. 월요일 08:00 새 시즌 개막을 기다려 주세요.' };
     }
     return null;
   }
@@ -1477,7 +1722,7 @@
     if (curLv >= cfg.maxLevel) {
       return { ok: false, msg: '이미 최대 단계에 도달한 연구입니다.' };
     }
-    const cost = cfg.costAt(curLv);
+    const cost = getResearchCost(state, researchId, curLv);
     if (lord.gold < cost) {
       return { ok: false, msg: '골드가 부족합니다. (' + cost.toLocaleString() + ' 골드 필요)' };
     }
@@ -2286,7 +2531,7 @@
       return { ok: false, msg: '오리하르콘 20단계(160층)까지 모든 광산 섹터를 정복했습니다!' };
     }
 
-    const playerStats = computeAllUnitStats(lord);
+    const playerStats = computeAllUnitStats(lord, state);
     const counterBonus = getLordCounterBonus(lord);
     const marchSupplyLv = (lord.research && lord.research.marchSupply) || 0;
     const supplyHealPct = marchSupplyLv * 3; // 3% ~ 15%
@@ -2392,7 +2637,7 @@
       stoppedAt: stoppedAt,
       remainingTroops: cloneTroops(currentTroops),
       stageResults: stageResults,
-      newMiningRates: getMiningRatesPerMin(lord)
+      newMiningRates: getMiningRatesPerMin(lord, state)
     };
 
     let logEntry = null;
@@ -2448,7 +2693,7 @@
       name: ownerLabel + ' 주둔군',
       troops: garrisonTroops,
       targetTroops: cloneTroops(g.target),
-      stats: computeAllUnitStats(owner),
+      stats: computeAllUnitStats(owner, state),
       counterBonus: getLordCounterBonus(owner)
     };
   }
@@ -2557,7 +2802,7 @@
     const atkSide = {
       name: atkLabel,
       troops: cloneTroops(attacker.troops),
-      stats: computeAllUnitStats(attacker),
+      stats: computeAllUnitStats(attacker, state),
       counterBonus: getLordCounterBonus(attacker)
     };
 
@@ -2688,7 +2933,7 @@
         if (c.type === 'grand') grandCount++;
       });
       const scores = getLordSeasonScores(state, id, atSec);
-      const maxPower = computeArmyPower(lord, true);
+      const maxPower = computeArmyPower(lord, true, state);
       return {
         lord: lord,
         totalScore: scores.totalScore,
@@ -2848,8 +3093,8 @@
     addChronicle(
       state,
       'system',
-      '🌙 제' + record.seasonNumber + '시즌이 종료되어 오프시즌 정산에 돌입했습니다! 제국의 황제: 👑 ' +
-      record.championName + ' (통합 ' + topScoreStr + '점)',
+      '🌙 제' + record.seasonNumber + '시즌이 종료되어 주말 정비기간(금 23:00 ~ 월 08:00)에 돌입했습니다! 제국의 황제: 👑 ' +
+      record.championName + ' (통합 ' + topScoreStr + '점) · 월요일 08:00 밸런스 정비 및 스타트 위치 재배치 후 새 시즌이 개막합니다.',
       nowMs
     );
 
@@ -2909,7 +3154,7 @@
       state.season.nextStartMs = weekInfo.nextStartMs;
       state.season.status = 'active';
       state.season.elapsedSeconds = initialElapsed;
-      state.season.dayNumber = Math.min(7, Math.floor(initialElapsed / 86400) + 1);
+      state.season.dayNumber = Math.min(PTE.Config.SEASON_CONFIG.maxSeasonDays || 5, Math.floor(initialElapsed / 86400) + 1);
 
       Object.keys(state.castles || {}).forEach(function (cId) {
         state.castles[cId].scoreSyncedAtSec = initialElapsed;
@@ -2938,12 +3183,20 @@
       : clamp(Math.floor((nowMs - weekInfo.seasonStartMs) / 1000), 0, PTE.Config.SEASON_CONFIG.durationSeconds);
     const phase = state.season.isPreseason ? 'active' : (nowMs < weekInfo.seasonEndMs ? 'active' : 'offseason');
 
-    // 기존 참여 플레이어 유지(계정·나라·영주명·본성 위치·설정) + 자원/장비/광산/연구/개막 퀘스트 리셋 + 칭호 계승
+    // 주말 정비 자동 처리:
+    // 1) 전시즌 정산 & 5대 칭호 계승
+    // 2) 시즌 미세 밸런스 패치 자동 생성 (채굴량 · 세금 · 무기 스탯 · 연구 비용)
+    // 3) 스타트 본성 위치 자동 셔플 재배치
     const newLords = {};
     const newCastles = PTE.State.createInitialCastles(initialElapsed);
+    const nextBalancePatch = generateSeasonBalancePatch(nextNum, nowMs);
+    const capitalAssignments = assignShuffledCapitals(state.lords);
 
     Object.keys(state.lords || {}).forEach(function (uid) {
       const oldLord = state.lords[uid];
+      const assignedSlot = capitalAssignments[uid] || PTE.State.getCapitalSlotById(oldLord.capitalId);
+      const nextCapitalId = assignedSlot ? assignedSlot.capitalId : oldLord.capitalId;
+      const nextColor = assignedSlot ? assignedSlot.color : oldLord.color;
       const earned = (record.earnedByLord && record.earnedByLord[uid]) ? record.earnedByLord[uid] : [];
       const choices = buildSelectableBuffsForTitles(earned);
       const allowedIds = choices.map(function (c) { return c.id; });
@@ -2972,8 +3225,8 @@
         username: oldLord.username || '',
         name: oldLord.name,
         kingdomName: oldLord.kingdomName,
-        capitalId: oldLord.capitalId,
-        color: oldLord.color,
+        capitalId: nextCapitalId,
+        color: nextColor,
         nowMs: nowMs,
         createdAtMs: oldLord.createdAtMs || nowMs,
         earnedPrevTitles: earned,
@@ -2989,7 +3242,7 @@
       fresh.isPlayer = (uid === state.myUid);
       newLords[uid] = fresh;
 
-      // 본성 점유 유지
+      // 재배치된 본성 점유 적용
       if (fresh.capitalId && newCastles[fresh.capitalId]) {
         newCastles[fresh.capitalId].ownerId = uid;
         newCastles[fresh.capitalId].isEmptyCapital = false;
@@ -3011,11 +3264,12 @@
     state.season.nextStartMs = weekInfo.nextStartMs;
     state.season.status = phase;
     state.season.elapsedSeconds = initialElapsed;
-    state.season.dayNumber = Math.min(7, Math.floor(initialElapsed / 86400) + 1);
+    state.season.dayNumber = Math.min(PTE.Config.SEASON_CONFIG.maxSeasonDays || 5, Math.floor(initialElapsed / 86400) + 1);
     state.season.prevChampionId = prevChampionId;
     state.season.prevChampionName = prevChampionName;
     state.season.prevChampionKingdom = prevChampionKingdom;
     state.season.pendingSettlement = null;
+    state.season.balancePatch = nextBalancePatch;
     state.season.seasonResetNonce = (state.season.seasonResetNonce || 0) + 1;
     state.season.seasonResetToken = nextResetToken;
 
@@ -3025,11 +3279,12 @@
     state.season.needsLoginTitleChoice = me ? !!me.needsLoginTitleChoice : false;
 
     const empName = prevChampionName || '없음';
+    const patchSummary = formatSeasonBalancePatchSummary(nextBalancePatch);
     state.chronicle = [];
     addChronicle(
       state,
       'system',
-      '🌅 제' + nextNum + '시즌이 개막했습니다! 시작 자원 [1,500 G · 구리 180개] 및 시즌 개막 퀘스트가 초기화되었습니다 · 직전 시즌 [제국의 황제] 👑 ' + empName,
+      '🌅 제' + nextNum + '시즌 개막! [주말 자동 정비 완료] 본성 스타트 위치 재배치 · 밸런스 정비(' + patchSummary + ') · 직전 시즌 황제 👑 ' + empName,
       nowMs
     );
 
@@ -3061,10 +3316,15 @@
 
     const newLords = {};
     const newCastles = PTE.State.createInitialCastles(0);
+    const nextBalancePatch = generateSeasonBalancePatch(nextNum, nowMs);
+    const capitalAssignments = assignShuffledCapitals(state.lords);
 
     Object.keys(state.lords || {}).forEach(function (uid) {
       const oldLord = state.lords[uid];
       if (!oldLord || !oldLord.capitalId) return;
+      const assignedSlot = capitalAssignments[uid] || PTE.State.getCapitalSlotById(oldLord.capitalId);
+      const nextCapitalId = assignedSlot ? assignedSlot.capitalId : oldLord.capitalId;
+      const nextColor = assignedSlot ? assignedSlot.color : oldLord.color;
 
       const earned = (record.earnedByLord && record.earnedByLord[uid]) ? record.earnedByLord[uid] : [];
       const choices = buildSelectableBuffsForTitles(earned);
@@ -3094,8 +3354,8 @@
         username: oldLord.username || '',
         name: oldLord.name,
         kingdomName: oldLord.kingdomName,
-        capitalId: oldLord.capitalId,
-        color: oldLord.color,
+        capitalId: nextCapitalId,
+        color: nextColor,
         nowMs: nowMs,
         createdAtMs: oldLord.createdAtMs || nowMs,
         earnedPrevTitles: earned,
@@ -3135,6 +3395,7 @@
       prevChampionName: record.championName || null,
       prevChampionKingdom: record.championKingdom || '',
       pendingSettlement: null,
+      balancePatch: nextBalancePatch,
       hallOfFame: Array.isArray(state.hallOfFame) ? JSON.parse(JSON.stringify(state.hallOfFame)) : [],
       seasonResetNonce: nextNonce,
       seasonResetToken: nextResetToken,
@@ -3142,9 +3403,10 @@
     };
 
     const empName = record.championName || '없음';
+    const patchSummary = formatSeasonBalancePatchSummary(nextBalancePatch);
     const startMsg =
-      '🏆 방장이 제' + record.seasonNumber + '시즌을 마감하고 제' + nextNum + '시즌을 즉시 개막했습니다! ' +
-      '직전 시즌 [제국의 황제]: 👑 ' + empName + ' · 시작 자원 1,500G / 구리 180개 및 개막 퀘스트 초기화';
+      '🏆 방장이 제' + record.seasonNumber + '시즌을 마감하고 제' + nextNum + '시즌을 개막했습니다! ' +
+      '[자동 정비] 스타트 본성 재배치 · 밸런스(' + patchSummary + ') · 직전 황제 👑 ' + empName;
 
     const logs = [{
       id: 'evt_' + nowMs + '_advance',
@@ -3248,6 +3510,7 @@
       prevChampionName: keepPrevTitles ? (state.season.prevChampionName || null) : null,
       prevChampionKingdom: keepPrevTitles ? (state.season.prevChampionKingdom || null) : null,
       pendingSettlement: null,
+      balancePatch: resetToSeasonOne ? PTE.State.normalizeBalancePatch({ seasonNumber: 1 }) : getSeasonBalancePatch(state),
       hallOfFame: preservedHallOfFame,
       seasonResetNonce: nextNonce,
       seasonResetToken: nextResetToken,
@@ -3333,7 +3596,7 @@
     }
 
     // 2) 8종 광석 자동 채굴
-    const rates = getMiningRatesPerMin(lord);
+    const rates = getMiningRatesPerMin(lord, state);
     PTE.Config.MINERAL_ORDER.forEach(function (mId) {
       if (rates[mId] > 0) {
         lord.ores[mId] = (lord.ores[mId] || 0) + (rates[mId] / 60) * dtSec;
@@ -3346,7 +3609,7 @@
     const tEnd = (effectiveEndMs - startMs) / 1000;
     const tickSec = PTE.Config.TAX_TICK_SECONDS;
     const chalMult = PTE.Config.SEASON_CONFIG.challengerTaxMultiplier;
-    const taxMult = getTaxMultiplier(lord);
+    const taxMult = getTaxMultiplier(lord, state);
 
     PTE.Config.CASTLES_MAP.forEach(function (cfg) {
       const rt = state.castles[cfg.id];
@@ -3376,7 +3639,7 @@
 
     const elapsedSec = getSeasonElapsedSec(state, nowMs);
     state.season.elapsedSeconds = elapsedSec;
-    state.season.dayNumber = Math.min(7, Math.floor(elapsedSec / 86400) + 1);
+    state.season.dayNumber = Math.min(PTE.Config.SEASON_CONFIG.maxSeasonDays || 5, Math.floor(elapsedSec / 86400) + 1);
     state.taxTimer = (nowMs / 1000) % PTE.Config.TAX_TICK_SECONDS;
 
     // 내 자원 실시간 화면 보간
@@ -3399,7 +3662,7 @@
       }
     });
 
-    // 정규 시즌 스케줄 경계 감지 (일요일 22:00 정산 / 월요일 08:00 개막)
+    // 정규 시즌 스케줄 경계 감지 (금요일 23:00 정산·주말 정비 / 월요일 08:00 개막)
     if (!state.season.isPreseason) {
       if (state.season.status === 'active' && state.season.endMs && nowMs >= state.season.endMs) {
         out.needsSeasonSettle = true;
@@ -3732,7 +3995,12 @@
     getLordGarrisonSummary: getLordGarrisonSummary,
     recoverCastleGarrison: recoverCastleGarrison,
     setCastleGarrison: setCastleGarrison,
+    setAllCastleGarrisons: setAllCastleGarrisons,
     initCapturedCastleGarrison: initCapturedCastleGarrison,
+    getSeasonBalancePatch: getSeasonBalancePatch,
+    formatSeasonBalancePatchSummary: formatSeasonBalancePatchSummary,
+    generateSeasonBalancePatch: generateSeasonBalancePatch,
+    getResearchCost: getResearchCost,
     getLordDailyChargeGrant: getLordDailyChargeGrant,
     getLordMaxStoredCharges: getLordMaxStoredCharges,
     getLordMaxDailyCharges: getLordMaxStoredCharges,

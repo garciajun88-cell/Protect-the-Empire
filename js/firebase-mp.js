@@ -108,13 +108,23 @@ function stripUndefined(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+function resolveCanonicalEndMs(metaData, nowMs) {
+  const startMs = (metaData && metaData.startMs) || nowMs;
+  const maxDurMs = PTE.Config.SEASON_CONFIG.durationSeconds * 1000;
+  const rawEndMs = (metaData && metaData.endMs) || PTE.Config.getKstWeekInfo(startMs).seasonEndMs;
+  if (metaData && !metaData.isPreseason && rawEndMs > startMs + maxDurMs) {
+    return PTE.Config.getKstWeekInfo(startMs).seasonEndMs;
+  }
+  return rawEndMs;
+}
+
 /**
  * meta/season + world/map + players 맵으로부터 순수 엔진용 임시 상태 구성
  */
 function buildTxState(metaData, mapData, logsData, lordsMap, myUid, nowMs) {
   const isPre = !!(metaData && metaData.isPreseason);
   const startMs = (metaData && metaData.startMs) || nowMs;
-  const endMs = (metaData && metaData.endMs) || PTE.Config.getKstWeekInfo(nowMs).seasonEndMs;
+  const endMs = resolveCanonicalEndMs(metaData, nowMs);
   const spanSec = !isPre && endMs > startMs
     ? Math.max(1, Math.floor((endMs - startMs) / 1000))
     : PTE.Config.SEASON_CONFIG.durationSeconds;
@@ -151,11 +161,12 @@ function buildTxState(metaData, mapData, logsData, lordsMap, myUid, nowMs) {
       status: (metaData && metaData.status) || 'active',
       elapsedSeconds: elapsedSec,
       durationSeconds: spanSec,
-      dayNumber: Math.min(7, Math.floor(elapsedSec / 86400) + 1),
+      dayNumber: Math.min(PTE.Config.SEASON_CONFIG.maxSeasonDays || 5, Math.floor(elapsedSec / 86400) + 1),
       prevChampionId: (metaData && metaData.prevChampionId) || null,
       prevChampionName: (metaData && metaData.prevChampionName) || null,
       prevChampionKingdom: (metaData && metaData.prevChampionKingdom) || null,
       pendingSettlement: (metaData && metaData.pendingSettlement) || null,
+      balancePatch: PTE.State.normalizeBalancePatch(metaData && metaData.balancePatch),
       pendingTitleChoices: me ? me.pendingTitleChoices : null,
       preselectedTitleBuffId: me ? me.preselectedTitleBuffId : null,
       needsLoginTitleChoice: me ? !!me.needsLoginTitleChoice : false,
@@ -187,6 +198,7 @@ function serializeSeasonMeta(txState, nowMs) {
     prevChampionName: txState.season.prevChampionName || null,
     prevChampionKingdom: txState.season.prevChampionKingdom || null,
     pendingSettlement: txState.season.pendingSettlement || null,
+    balancePatch: PTE.State.normalizeBalancePatch(txState.season.balancePatch),
     hallOfFame: Array.isArray(txState.hallOfFame) ? txState.hallOfFame : [],
     seasonResetNonce: txState.season.seasonResetNonce || 0,
     seasonResetToken: txState.season.seasonResetToken || 0,
@@ -592,6 +604,50 @@ const FirebaseMP = {
   },
 
   /**
+   * [트랜잭션] 점령지 전체 수비 편성 일괄 저장 (world/map + players/{uid})
+   * - 모든 소유 성의 초안을 한 번의 원자적 트랜잭션으로 검증·저장 (저장 순서 제약 및 경합 해소)
+   */
+  async saveAllCastleGarrisonsTransaction(uid, targetMap, expectedSeasonMeta) {
+    const nowMs = Date.now();
+    try {
+      const res = await runTransaction(db, async (tx) => {
+        const metaSnap = await tx.get(metaSeasonRef());
+        const mapSnap = await tx.get(worldMapRef());
+        const playerSnap = await tx.get(playerDocRef(uid));
+
+        if (!metaSnap.exists() || !mapSnap.exists() || !playerSnap.exists()) {
+          throw makeGameError('월드 또는 플레이어 정보를 불러올 수 없습니다.');
+        }
+
+        const metaData = metaSnap.data();
+        checkSeasonTokenMatch(metaData, expectedSeasonMeta);
+
+        const txState = buildTxState(
+          metaData,
+          mapSnap.data(),
+          { entries: [] },
+          { [uid]: playerSnap.data() },
+          uid,
+          nowMs
+        );
+
+        PTE.Engine.settlePlayerResourcesUpTo(txState, uid, nowMs);
+        const out = PTE.Engine.setAllCastleGarrisons(txState, uid, targetMap);
+        if (!out.ok) {
+          throw makeGameError(out.msg);
+        }
+
+        tx.set(worldMapRef(), stripUndefined({ castles: txState.castles, updatedAtMs: nowMs }));
+        tx.set(playerDocRef(uid), PTE.State.serializePlayerForFirestore(txState.lords[uid]));
+        return out;
+      });
+      return res;
+    } catch (err) {
+      return { ok: false, code: err.gameCode || null, msg: translateFirebaseError(err) };
+    }
+  },
+
+  /**
    * [트랜잭션] 대륙 공성전 및 성 점령
    * - 상대방 players/{targetUid}의 최신 장비/연구 스펙과 world/map의 수비 병력(경과 회복 반영)을 불러와 정확히 계산
    */
@@ -655,7 +711,7 @@ const FirebaseMP = {
   },
 
   /**
-   * [트랜잭션] 시즌 종료 정산 (일요일 22:00 자동 또는 방장 테스트)
+   * [트랜잭션] 시즌 종료 정산 (금요일 23:00 자동 또는 방장 테스트)
    */
   async settleSeasonTransaction(forceByHost) {
     const nowMs = Date.now();
@@ -672,7 +728,8 @@ const FirebaseMP = {
         if (metaData.status === 'offseason' && metaData.pendingSettlement) {
           return { ok: true, alreadySettled: true, record: metaData.pendingSettlement };
         }
-        if (!forceByHost && (metaData.isPreseason || nowMs < metaData.endMs)) {
+        const effectiveEndMs = resolveCanonicalEndMs(metaData, nowMs);
+        if (!forceByHost && (metaData.isPreseason || nowMs < effectiveEndMs)) {
           return { ok: false, skipped: true };
         }
 
@@ -807,7 +864,7 @@ const FirebaseMP = {
           ? '🧪 방장이 [프리시즌(테스트 모드)]로 전환했습니다! 오프시즌 제한 없이 자유롭게 테스트할 수 있습니다.'
           : (nextStatus === 'offseason'
             ? '🏆 방장이 [정규 시즌 모드]로 전환했습니다! 현재 오프시즌 시간대이므로 월요일 08:00(KST) 자동 개막을 대기합니다.'
-            : '🏆 방장이 [정규 시즌 모드]로 전환했습니다! KST 월 08:00 ~ 일 22:00 주간 스케줄이 적용됩니다.');
+            : '🏆 방장이 [정규 시즌 모드]로 전환했습니다! KST 월 08:00 ~ 금 23:00 주간 시즌 및 토·일 주말 자동 정비 스케줄이 적용됩니다.');
 
         const entries = logsSnap.exists() && Array.isArray(logsSnap.data().entries)
           ? logsSnap.data().entries.slice(0, 29)

@@ -88,7 +88,7 @@
     }
   };
 
-  // 8티어 광석 정의 (직장인 158시간 주간 시즌 · 1일 1티어 페이스 보정, 티어 간 기본 스탯 1.90배)
+  // 8티어 광석 정의 (111시간 주간 시즌 월 08:00~금 23:00 보정 · 일반=미스릴 / 광산 올인=오리하르콘, 티어 간 기본 스탯 1.90배)
   const MINERALS = {
     copper: {
       id: 'copper',
@@ -99,11 +99,11 @@
       badgeClass: 'tier-copper',
       tierBase: 1.0,
       craftOreCost: 30,
-      miningBasePerMin: 1.4,
-      sellGoldPerOre: 0.34, // 20층 1시간(1,680개) ≈ 571G (소형 성 시간당 세금 5,520G의 10.3%)
+      miningBasePerMin: 1.75,
+      sellGoldPerOre: 0.42, // 20층 1시간(2,100개) ≈ 882G (소형 성 시간당 세금 5,520G의 약 16%)
       mineScorePerStage: 5,
-      forgeUpgradeCosts: [0, 900, 2200, 4800, 9500],
-      promoteToNextCost: 12500,
+      forgeUpgradeCosts: [0, 720, 1750, 3700, 7200],
+      promoteToNextCost: 9500,
       nextMineral: 'bronze'
     },
     bronze: {
@@ -115,11 +115,11 @@
       badgeClass: 'tier-bronze',
       tierBase: 4.75,
       craftOreCost: 36,
-      miningBasePerMin: 1.4,
-      sellGoldPerOre: 0.36, // 20층 1시간(1,680개) ≈ 605G (11.0%)
+      miningBasePerMin: 1.75,
+      sellGoldPerOre: 0.46,
       mineScorePerStage: 10,
-      forgeUpgradeCosts: [0, 14000, 30000, 58000, 105000],
-      promoteToNextCost: 135000,
+      forgeUpgradeCosts: [0, 10500, 22500, 44000, 79000],
+      promoteToNextCost: 100000,
       nextMineral: 'iron'
     },
     iron: {
@@ -131,11 +131,11 @@
       badgeClass: 'tier-iron',
       tierBase: 22.5,
       craftOreCost: 42,
-      miningBasePerMin: 1.4,
-      sellGoldPerOre: 0.39, // 20층 1시간(1,680개) ≈ 655G (11.9%)
+      miningBasePerMin: 1.75,
+      sellGoldPerOre: 0.50,
       mineScorePerStage: 15,
-      forgeUpgradeCosts: [0, 32000, 66000, 125000, 225000],
-      promoteToNextCost: 290000,
+      forgeUpgradeCosts: [0, 24000, 50000, 94000, 168000],
+      promoteToNextCost: 215000,
       nextMineral: 'silver'
     },
     silver: {
@@ -147,11 +147,11 @@
       badgeClass: 'tier-silver',
       tierBase: 107,
       craftOreCost: 48,
-      miningBasePerMin: 1.4,
-      sellGoldPerOre: 0.42, // 20층 1시간(1,680개) ≈ 706G (12.8%)
+      miningBasePerMin: 1.75,
+      sellGoldPerOre: 0.55,
       mineScorePerStage: 20,
-      forgeUpgradeCosts: [0, 58000, 118000, 220000, 385000],
-      promoteToNextCost: 495000,
+      forgeUpgradeCosts: [0, 43000, 89000, 166000, 290000],
+      promoteToNextCost: 370000,
       nextMineral: 'gold'
     },
     gold: {
@@ -163,11 +163,11 @@
       badgeClass: 'tier-gold',
       tierBase: 510,
       craftOreCost: 54,
-      miningBasePerMin: 1.4,
-      sellGoldPerOre: 0.45, // 20층 1시간(1,680개) ≈ 756G (13.7%)
+      miningBasePerMin: 1.75,
+      sellGoldPerOre: 0.60,
       mineScorePerStage: 25,
-      forgeUpgradeCosts: [0, 92000, 185000, 340000, 585000],
-      promoteToNextCost: 750000,
+      forgeUpgradeCosts: [0, 69000, 140000, 256000, 440000],
+      promoteToNextCost: 565000,
       nextMineral: 'diamond'
     },
     diamond: {
@@ -179,11 +179,11 @@
       badgeClass: 'tier-diamond',
       tierBase: 2420,
       craftOreCost: 60,
-      miningBasePerMin: 1.4,
-      sellGoldPerOre: 0.48, // 20층 1시간(1,680개) ≈ 806G (14.6%)
+      miningBasePerMin: 1.75,
+      sellGoldPerOre: 0.66,
       mineScorePerStage: 35,
-      forgeUpgradeCosts: [0, 132000, 265000, 475000, 810000],
-      promoteToNextCost: 1050000,
+      forgeUpgradeCosts: [0, 102000, 204000, 365000, 620000],
+      promoteToNextCost: 800000,
       nextMineral: 'mithril'
     },
     mithril: {
@@ -195,11 +195,11 @@
       badgeClass: 'tier-mithril',
       tierBase: 11500,
       craftOreCost: 66,
-      miningBasePerMin: 1.4,
-      sellGoldPerOre: 0.50, // 20층 1시간(1,680개) ≈ 840G (15.2%)
+      miningBasePerMin: 1.75,
+      sellGoldPerOre: 0.72,
       mineScorePerStage: 45,
-      forgeUpgradeCosts: [0, 175000, 350000, 620000, 1050000],
-      promoteToNextCost: 1350000,
+      forgeUpgradeCosts: [0, 142000, 285000, 505000, 850000],
+      promoteToNextCost: 1120000,
       nextMineral: 'orichalcum'
     },
     orichalcum: {
@@ -211,10 +211,10 @@
       badgeClass: 'tier-orichalcum',
       tierBase: 54600,
       craftOreCost: 72,
-      miningBasePerMin: 1.4,
+      miningBasePerMin: 1.75,
       sellGoldPerOre: null, // 최종 티어 — 판매 잠금
       mineScorePerStage: 60,
-      forgeUpgradeCosts: [0, 210000, 420000, 760000, 1350000],
+      forgeUpgradeCosts: [0, 180000, 360000, 650000, 1120000],
       promoteToNextCost: null,
       nextMineral: null
     }
@@ -559,18 +559,22 @@
     { capitalId: 'cap_7', slotIndex: 7, regionLabel: '남동부 본성지', defaultName: '남동부 빈 본성', color: '#e85da0' }
   ];
 
-  const TAX_TICK_SECONDS = 60; // 158시간 주간 시즌 기준 1분 주기 세금 징수
+  const TAX_TICK_SECONDS = 60; // 111시간 주간 시즌 기준 1분 주기 세금 징수
 
   // 고정 주간 시즌 스케줄 (한국 표준시 KST = UTC+9 기준)
+  // - 시즌 진행: 매주 월요일 08:00 ~ 금요일 23:00 KST (111시간 / 5일)
+  // - 결전의 날: 목요일 23:00 ~ 금요일 23:00 KST (종료 전 24시간, 영토 점수 2배)
+  // - 주말 정비기간(오프시즌): 매주 금요일 23:00 ~ 다음 월요일 08:00 KST (57시간, 토·일 자동 정비)
   const SEASON_CONFIG = {
     kstOffsetMs: 9 * 3600 * 1000,
     anchorMon08KstMs: Date.UTC(1970, 0, 4, 23, 0, 0), // 1970-01-05 08:00:00 KST (월요일)
     dayMs: 24 * 3600 * 1000,
     weekSeconds: 7 * 24 * 3600,                       // 168시간
-    durationSeconds: 158 * 3600,                      // 월 08:00 ~ 일 22:00 (158시간)
-    offseasonSeconds: 10 * 3600,                      // 일 22:00 ~ 월 08:00 (10시간)
-    doubleScoreLastSeconds: 24 * 3600,                // 결전의 날 (토 22:00 ~ 일 22:00)
-    doubleScoreStartSeconds: 134 * 3600,
+    durationSeconds: 111 * 3600,                      // 월 08:00 ~ 금 23:00 (111시간)
+    offseasonSeconds: 57 * 3600,                      // 금 23:00 ~ 월 08:00 (57시간 · 토/일 주말 정비기간)
+    doubleScoreLastSeconds: 24 * 3600,                // 결전의 날 (목 23:00 ~ 금 23:00)
+    doubleScoreStartSeconds: 87 * 3600,               // 111 - 24 = 87시간
+    maxSeasonDays: 5,
     baseShieldSeconds: 2 * 3600,                      // 점령 보호막 기본 2시간 (성벽 요새화로 최대 4시간)
     territoryScorePerHour: {
       capital: 0,
@@ -590,6 +594,14 @@
     mineMaxTotalScore: 4300,
     challengerBuffSeconds: 3600,
     challengerTaxMultiplier: 2
+  };
+
+  // 주말 정비기간(새 시즌 자동 개막 시) 자동 밸런스 미세 조정 범위
+  const SEASON_BALANCE_PATCH_CONFIG = {
+    miningPctOptions: [-4, -2, 0, 2, 4, 6, 8],
+    taxPctOptions: [-4, -2, 0, 2, 4, 6, 8],
+    weaponStatPctOptions: [-4, -2, 0, 2, 4, 6],
+    researchCostPctOptions: [-8, -6, -4, -2, 0, 2, 4]
   };
 
   function getKstDayIndex(nowMs) {
@@ -743,9 +755,9 @@
   };
 
   const CASTLE_TYPES = {
-    capital: { label: '본성', taxPerTick: 38, captureable: false, radius: 22, scorePerHour: 0 },
+    capital: { label: '본성', taxPerTick: 66, captureable: false, radius: 22, scorePerHour: 0 },
     small:   { label: '소형 성', taxPerTick: 92, captureable: true, radius: 14, scorePerHour: 10 },
-    grand:   { label: '중앙 대형 성', taxPerTick: 300, captureable: true, radius: 20, scorePerHour: 30 }
+    grand:   { label: '중앙 대형 성', taxPerTick: 275, captureable: true, radius: 20, scorePerHour: 30 }
   };
 
   function buildContinentCastles() {
@@ -888,10 +900,12 @@
         const isBoss = stage % 5 === 0;
         const form = isBoss ? formations[4] : formations[(stage - 1) % 4];
 
-        const baseTroops =
+        const rawTroops =
           mIdx === 0
             ? Math.round(7 + stage * 1.55 + (isBoss ? 2 : 0))
             : Math.round(26 + mIdx * 29 + stage * 1.2 + (isBoss ? 3 : 0));
+        const highTierTroopScale = mIdx === 5 ? 1.05 : mIdx === 6 ? 1.11 : mIdx === 7 ? 1.04 : 1.0;
+        const baseTroops = Math.round(rawTroops * highTierTroopScale);
 
         const equipRatio = mIdx === 0 && stage <= 4 ? 0.15 + (stage - 1) * 0.22 : 1.0;
         const equipLevel = Math.min(70, Math.round(1 + ((stage - 1) / 19) * 64));
@@ -914,7 +928,7 @@
           equipLevel: equipLevel,
           equipRatio: equipRatio,
           subOptPower: subOptPower,
-          firstClearGold: Math.round((500 + stage * 200) * Math.pow(1.58, mIdx) * (isBoss ? 1.6 : 1))
+          firstClearGold: Math.round((860 + stage * 345) * Math.pow(1.71, mIdx) * (isBoss ? 1.70 : 1))
         });
       }
     });
@@ -930,12 +944,12 @@
       step: 1,
       icon: '👑',
       badge: '① 주간 목표',
-      title: '일요일 22시, 제국의 황제에 오르세요',
-      summary: '매주 월 08:00 ~ 일 22:00(KST) 시즌 동안 통합 점수 1위를 달성하면 [제국의 황제] 칭호와 황금 본성을 획득합니다.',
+      title: '금요일 23시, 제국의 황제에 오르세요',
+      summary: '매주 월 08:00 ~ 금 23:00(KST) 시즌 동안 통합 점수 1위를 달성하면 [제국의 황제] 칭호와 황금 본성을 획득합니다. 토·일은 자동 정비기간입니다.',
       bullets: [
         '🏰 <b>영토 패권 (약 70%)</b>: 소형 성 10점/시 · 중앙 대형 성 30점/시 누적',
-        '⛏️ <b>무한광산 돌파 (약 30%)</b>: 8티어 160층 돌파로 역전 점수 확보',
-        '🔥 <b>결전의 날</b>: 토 22:00 ~ 일 22:00(마지막 24시간) 영토 점수 <b>2배</b>!'
+        '⛏️ <b>무한광산 돌파 (약 30%)</b>: 미스릴~오리하르콘 돌파로 금요일 막판 역전!',
+        '🔥 <b>결전의 날</b>: 목 23:00 ~ 금 23:00(마지막 24시간) 영토 점수 <b>2배</b>!'
       ]
     },
     {
@@ -1048,6 +1062,7 @@
     GUIDE_MISSIONS: GUIDE_MISSIONS,
     TAX_TICK_SECONDS: TAX_TICK_SECONDS,
     SEASON_CONFIG: SEASON_CONFIG,
+    SEASON_BALANCE_PATCH_CONFIG: SEASON_BALANCE_PATCH_CONFIG,
     getKstDayIndex: getKstDayIndex,
     getNextDaily08KstMs: getNextDaily08KstMs,
     getKstWeekInfo: getKstWeekInfo,
