@@ -115,3 +115,19 @@
 1. `StorageAdapter`를 `FirebaseAdapter`로 구현해 `seasons/{weekIndex}/world`, `seasons/{weekIndex}/lords/{uid}`, `hallOfFame/{seasonNumber}` 매핑
 2. KST 08:00 일괄 충전권 지급, 타임스탬프 영토 패권 점수, `shieldExpiresAtSec` 보호막 및 `challengerBuff` 1시간 세금 2배를 Cloud Functions / 트랜잭션으로 이식
 3. Cloud Scheduler (`0 22 * * 0` KST 정산 / `0 8 * * 1` KST 개막 / `0 8 * * *` KST 일일 지급) 운영
+
+---
+
+## 5. GitHub Pages 자동 배포 규칙 (`"배포해 줘"`)
+사용자가 **"배포해 줘"**라고 요청하면, 에이전트는 별도 추가 확인 없이 아래 3단계를 순서대로 자동 실행한다.
+
+1. **JS 문법 검사 (`node --check`)**
+   - `js/config.js`, `js/state.js`, `js/engine.js`, `js/ui.js`, `js/main.js`에 대해 `node --check`를 실행하고, ES 모듈인 `js/firebase-mp.js`의 구문 오류 여부도 함께 검증한다.
+   - 문법 오류가 하나라도 발견되면 배포를 즉시 중단하고 오류 내용을 보고한다.
+2. **카톡·모바일 브라우저 캐시 갱신 (`index.html` 버전 쿼리 최신화)**
+   - `index.html` 내 모든 CSS/JS 리소스 링크의 `?v=...` 쿼리스트링을 현재 날짜·순번 기준의 최신 값(예: `?v=YYYYMMDD_1`, 같은 날짜 재배포 시 순번 +1)으로 일괄 갱신한다.
+3. **Git 스테이징 · 커밋 · 푸시 (`origin main`)**
+   - `git add .` 실행
+   - 변경 내역을 간결하게 요약한 한국어 커밋 메시지로 `git commit -m "..."` 실행
+   - `git push origin main` 실행 (최초 upstream 미연결 시 `git push -u origin main`)
+   - 완료 후 적용된 버전 쿼리(`?v=...`), 커밋 해시, 푸시 결과를 요약해 보고한다.
