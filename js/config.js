@@ -10,6 +10,8 @@
 
   const PTE = (global.PTE = global.PTE || {});
 
+  const CLIENT_VERSION = '20261216_3';
+
   const START_RESOURCES = {
     gold: 1500,
     copperOre: 180,
@@ -1084,6 +1086,7 @@
   ];
 
   PTE.Config = {
+    CLIENT_VERSION: CLIENT_VERSION,
     START_RESOURCES: START_RESOURCES,
     MAX_PLAYERS: MAX_PLAYERS,
     UNIT_TYPES: UNIT_TYPES,

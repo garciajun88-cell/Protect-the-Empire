@@ -430,7 +430,15 @@
   function getCastleShieldRemainingSec(state, castleId) {
     const rt = state.castles[castleId];
     if (!rt || !rt.ownerId || !rt.shieldExpiresAtSec) return 0;
-    return Math.max(0, rt.shieldExpiresAtSec - state.season.elapsedSeconds);
+    let effectiveExpires = rt.shieldExpiresAtSec;
+    const cfg = getCastleConfig(castleId);
+    const owner = state.lords ? state.lords[rt.ownerId] : null;
+    if (cfg && owner && typeof rt.lastCapturedAt === 'number' && rt.lastCapturedAt > 0) {
+      // 구버전 캐시 클라이언트가 4시간 보호막 등을 기록하더라도 현재 규칙의 최대 허용 보호시간으로 상한 보정
+      const maxAllowedSec = getCastleShieldDurationSec(owner, cfg, state);
+      effectiveExpires = Math.min(effectiveExpires, rt.lastCapturedAt + maxAllowedSec);
+    }
+    return Math.max(0, effectiveExpires - state.season.elapsedSeconds);
   }
 
   function isCastleShielded(state, castleId) {

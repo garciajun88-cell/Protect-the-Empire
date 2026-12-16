@@ -167,6 +167,7 @@ function buildTxState(metaData, mapData, logsData, lordsMap, myUid, nowMs) {
       prevChampionKingdom: (metaData && metaData.prevChampionKingdom) || null,
       pendingSettlement: (metaData && metaData.pendingSettlement) || null,
       balancePatch: PTE.State.normalizeBalancePatch(metaData && metaData.balancePatch),
+      minClientVersion: (metaData && metaData.minClientVersion) || '',
       pendingTitleChoices: me ? me.pendingTitleChoices : null,
       preselectedTitleBuffId: me ? me.preselectedTitleBuffId : null,
       needsLoginTitleChoice: me ? !!me.needsLoginTitleChoice : false,
@@ -199,6 +200,7 @@ function serializeSeasonMeta(txState, nowMs) {
     prevChampionKingdom: txState.season.prevChampionKingdom || null,
     pendingSettlement: txState.season.pendingSettlement || null,
     balancePatch: PTE.State.normalizeBalancePatch(txState.season.balancePatch),
+    minClientVersion: txState.season.minClientVersion || (PTE.Config && PTE.Config.CLIENT_VERSION) || '',
     hallOfFame: Array.isArray(txState.hallOfFame) ? txState.hallOfFame : [],
     seasonResetNonce: txState.season.seasonResetNonce || 0,
     seasonResetToken: txState.season.seasonResetToken || 0,
@@ -206,7 +208,19 @@ function serializeSeasonMeta(txState, nowMs) {
   });
 }
 
+function compareVersionStr(a, b) {
+  const sa = String(a || '').trim();
+  const sb = String(b || '').trim();
+  if (sa === sb) return 0;
+  return sa > sb ? 1 : -1;
+}
+
 function checkSeasonTokenMatch(metaData, expectedSeasonMeta) {
+  const serverMinVer = metaData && metaData.minClientVersion ? String(metaData.minClientVersion) : '';
+  const myVer = (PTE.Config && PTE.Config.CLIENT_VERSION) || '';
+  if (serverMinVer && myVer && compareVersionStr(serverMinVer, myVer) > 0) {
+    throw makeGameError('새 밸런스 패치가 적용되었습니다! 최신 버전으로 새로고침한 뒤 다시 시도해 주세요.', 'CLIENT_OUTDATED');
+  }
   if (!expectedSeasonMeta) return;
   const serverToken = (metaData && metaData.seasonResetToken) || 0;
   const serverSeasonNum = (metaData && metaData.seasonNumber) || 1;
@@ -814,6 +828,24 @@ const FirebaseMP = {
   // ========================
   // 방장(Host) 전용 관리 액션
   // ========================
+
+  async syncMinClientVersion(clientVer) {
+    const ver = String(clientVer || (PTE.Config && PTE.Config.CLIENT_VERSION) || '').trim();
+    if (!ver) return { ok: false };
+    try {
+      await runTransaction(db, async (tx) => {
+        const metaSnap = await tx.get(metaSeasonRef());
+        if (!metaSnap.exists()) return;
+        const cur = metaSnap.data().minClientVersion || '';
+        if (compareVersionStr(ver, cur) > 0) {
+          tx.update(metaSeasonRef(), { minClientVersion: ver, updatedAtMs: Date.now() });
+        }
+      });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false };
+    }
+  },
 
   async hostToggleCheatPanel(uid, enabled) {
     const nowMs = Date.now();

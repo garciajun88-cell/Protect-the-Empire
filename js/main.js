@@ -23,6 +23,23 @@
   let lastShownSettlementSeason = null;
   let initialOfflineToastShown = false;
   let onboardingAutoOpenedForUid = null;
+  let clientReloadScheduled = false;
+  let versionSyncTriggered = false;
+
+  function forceReloadLatestVersion(reasonMsg) {
+    if (clientReloadScheduled) return;
+    clientReloadScheduled = true;
+    PTE.UI.showToast(reasonMsg || '🔄 새 밸런스 패치가 감지되었습니다! 최신 버전으로 새로고침합니다...', true);
+    setTimeout(function () {
+      try {
+        const url = new URL(global.location.href);
+        url.searchParams.set('v', String(Date.now()));
+        global.location.replace(url.toString());
+      } catch (e) {
+        global.location.reload();
+      }
+    }, 1200);
+  }
 
   function renderAll() {
     if (!gameState) return;
@@ -159,7 +176,19 @@
     gameState.season.prevChampionKingdom = meta.prevChampionKingdom || null;
     gameState.season.pendingSettlement = meta.pendingSettlement || null;
     gameState.season.balancePatch = PTE.State.normalizeBalancePatch(meta.balancePatch);
+    gameState.season.minClientVersion = meta.minClientVersion || '';
     gameState.season.seasonResetNonce = incomingNonce;
+
+    // 클라이언트 버전 강제 동기화 (구버전 캐시 탭의 4시간 보호막·원거리 점령 원천 차단)
+    const myClientVer = (PTE.Config && PTE.Config.CLIENT_VERSION) || '';
+    const srvMinVer = meta.minClientVersion ? String(meta.minClientVersion) : '';
+    if (srvMinVer && myClientVer && srvMinVer > myClientVer) {
+      forceReloadLatestVersion('🔄 새 밸런스 패치(' + srvMinVer + ')가 적용되었습니다! 최신 버전으로 자동 새로고침합니다.');
+      return;
+    } else if (myClientVer && (!srvMinVer || myClientVer > srvMinVer) && !versionSyncTriggered && gameState.myUid) {
+      versionSyncTriggered = true;
+      PTE.Firebase.syncMinClientVersion(myClientVer);
+    }
     gameState.season.seasonResetToken = incomingToken;
     gameState.season.durationSeconds = PTE.Engine.getSeasonDurationSec(gameState);
     gameState.season.elapsedSeconds = PTE.Engine.getSeasonElapsedSec(gameState, nowMs);
@@ -336,6 +365,10 @@
     PTE.Engine.syncTutorialForSeason(gameState, me);
     const saveRes = await PTE.Firebase.savePlayerState(uid, me, optionalLogEntry || null, getExpectedSeasonMeta());
     if (!saveRes.ok) {
+      if (saveRes.code === 'CLIENT_OUTDATED') {
+        forceReloadLatestVersion(saveRes.msg);
+        return saveRes;
+      }
       if (saveRes.code === 'SEASON_RESET_CONFLICT') {
         await resyncWorldAfterSeasonReset(true);
         return saveRes;
@@ -743,6 +776,10 @@
       try {
         const res = await PTE.Firebase.attackCastleTransaction(gameState.myUid, castleId, getExpectedSeasonMeta());
         if (!res.ok) {
+          if (res.code === 'CLIENT_OUTDATED') {
+            forceReloadLatestVersion(res.msg);
+            return;
+          }
           if (res.code === 'SEASON_RESET_CONFLICT') {
             await resyncWorldAfterSeasonReset(true);
             return;
