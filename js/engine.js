@@ -334,9 +334,97 @@
     return getChallengerBuffRemainingSec(state, castleId) > 0;
   }
 
-  function getCastleShieldDurationSec(lord) {
+  function getLordOwnedGrandCastleCount(state, lordId) {
+    if (!state || !state.castles || !lordId) return 0;
+    let cnt = 0;
+    PTE.Config.CASTLES_MAP.forEach(function (cfg) {
+      if (cfg.type !== 'grand') return;
+      const rt = state.castles[cfg.id];
+      if (rt && rt.ownerId === lordId) cnt++;
+    });
+    return cnt;
+  }
+
+  function getAntiEmpireRaidInfo(state, targetLordId, castleId) {
+    const cfg = PTE.Config.ANTI_EMPIRE_RAID_CONFIG;
+    if (!state || !targetLordId || !cfg) {
+      return { active: false, grandCount: 0, stage: 0, label: '', name: '반제국 연합 레이드', shieldReductionPct: 0, attackerStatBuffPct: 0, bountyGold: 0 };
+    }
+    const grandCount = getLordOwnedGrandCastleCount(state, targetLordId);
+    if (grandCount < 2) {
+      return { active: false, grandCount: grandCount, stage: 0, label: '', name: cfg.name, shieldReductionPct: 0, attackerStatBuffPct: 0, bountyGold: 0 };
+    }
+    const tierKey = Math.min(4, grandCount);
+    const tier = cfg.tiers[tierKey] || cfg.tiers[2];
+    const targetLord = state.lords ? state.lords[targetLordId] : null;
+    const castleCfg = castleId ? getCastleConfig(castleId) : null;
+    let bountyGold = 0;
+    if (castleCfg && PTE.Config.CASTLE_TYPES[castleCfg.type]) {
+      const hourlyBaseTax = PTE.Config.CASTLE_TYPES[castleCfg.type].taxPerTick * (3600 / PTE.Config.TAX_TICK_SECONDS);
+      const defTier = targetLord ? getHighestUnlockedForgeTier(targetLord) : 0;
+      const tierMult = 1 + defTier * (cfg.defenderTierBountyStep || 0.45);
+      bountyGold = Math.round(hourlyBaseTax * tier.bountyTaxHours * tierMult);
+    }
+    return {
+      active: true,
+      grandCount: grandCount,
+      stage: tier.stage,
+      label: tier.label,
+      name: cfg.name,
+      shieldReductionPct: tier.shieldReductionPct,
+      attackerStatBuffPct: tier.attackerStatBuffPct,
+      bountyTaxHours: tier.bountyTaxHours,
+      bountyGold: bountyGold
+    };
+  }
+
+  function isCastleAdjacentToLord(state, lordId, castleId) {
+    if (!state || !lordId || !castleId || !state.castles) return false;
+    const targetCfg = getCastleConfig(castleId);
+    if (!targetCfg || !Array.isArray(targetCfg.neighbors)) return false;
+    for (let i = 0; i < targetCfg.neighbors.length; i++) {
+      const nId = targetCfg.neighbors[i];
+      const nRt = state.castles[nId];
+      if (nRt && nRt.ownerId === lordId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getAttackableCastleIds(state, lordId) {
+    const out = [];
+    if (!state || !lordId || !state.castles) return out;
+    PTE.Config.CASTLES_MAP.forEach(function (cfg) {
+      if (!PTE.Config.CASTLE_TYPES[cfg.type].captureable) return;
+      const rt = state.castles[cfg.id];
+      if (!rt || rt.ownerId === lordId) return;
+      if (isCastleAdjacentToLord(state, lordId, cfg.id)) {
+        out.push(cfg.id);
+      }
+    });
+    return out;
+  }
+
+  function getCastleShieldDurationSec(lord, castleOrId, state) {
     const lv = (lord && lord.research && lord.research.fortressWall) || 0;
-    return Math.round((2 + lv * 0.4) * 3600); // 기본 2시간 -> 최대 4시간
+    const cfg = typeof castleOrId === 'string' ? getCastleConfig(castleOrId) : castleOrId;
+    const cType = cfg && cfg.type === 'grand' ? 'grand' : 'small';
+    const sc = PTE.Config.SEASON_CONFIG.shieldConfig || {
+      small: { baseMinutes: 20, perResearchLvMinutes: 4 },
+      grand: { baseMinutes: 30, perResearchLvMinutes: 6 }
+    };
+    const spec = sc[cType] || sc.small;
+    let totalSec = (spec.baseMinutes + lv * spec.perResearchLvMinutes) * 60;
+
+    // 중앙 황실 성채 2개 이상 보유 시 신규 점령 보호시간 단계별 감소
+    if (state && lord && lord.id) {
+      const raid = getAntiEmpireRaidInfo(state, lord.id, cfg ? cfg.id : null);
+      if (raid.active && raid.shieldReductionPct > 0) {
+        totalSec = Math.max(60, Math.round(totalSec * (1 - raid.shieldReductionPct / 100)));
+      }
+    }
+    return totalSec;
   }
 
   function getCastleShieldRemainingSec(state, castleId) {
@@ -1013,7 +1101,7 @@
   function getTierLevelMultiplier(mineralId, level) {
     const tierBase = PTE.Config.MINERALS[mineralId].tierBase;
     const lv = clamp(level, 1, 101);
-    const lvScale = 1 + ((lv - 1) / 99) * 1.5;
+    const lvScale = 1 + ((lv - 1) / 99) * 0.65;
     return tierBase * lvScale;
   }
 
@@ -1037,6 +1125,33 @@
     }
     const spd = +(5 + mineral.tier * 6 + (level / 100) * 8).toFixed(1);
     return { atkSpeed: spd, atk: Math.max(1, Math.round(6 * mult)) };
+  }
+
+  function getEffectiveItemMainStats(item) {
+    if (!item) return {};
+    if (item.mineral && PTE.Config.MINERALS[item.mineral] && item.unitId && item.slotId) {
+      return computeItemMainStats(item.mineral, item.unitId, item.slotId, item.level || 1);
+    }
+    return item.mainStats || {};
+  }
+
+  function applyRaidBuffToAllUnitStats(statsMap, buffPct) {
+    const pct = Number(buffPct) || 0;
+    if (pct <= 0 || !statsMap) return statsMap;
+    const mult = 1 + pct / 100;
+    const out = {};
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const s = Object.assign({}, statsMap[u]);
+      s.atk = Math.max(1, Math.round(s.atk * mult));
+      s.hp = Math.max(1, Math.round(s.hp * mult));
+      s.def = Math.max(1, Math.round(s.def * mult));
+      const refAtk = Math.max(s.atk, 22);
+      const defCapFrac = (s.defReductionCap || PTE.Config.COMBAT_RULES.caps.defReduction) / 100;
+      s.estDefReductionPct = +(computeDefenseReduction(s.def, refAtk, defCapFrac) * 100).toFixed(1);
+      s.unitPower = computeUnitPowerFromStats(s);
+      out[u] = s;
+    });
+    return out;
   }
 
   function rollSubOptionCount(stageNum, masteryLv) {
@@ -1174,19 +1289,20 @@
         item = overrideItem;
       }
       if (!item) return;
+      const ms = getEffectiveItemMainStats(item);
 
-      if (item.mainStats.atk) {
+      if (ms.atk) {
         const atkMult = slot.category === 'attack' ? weaponStatMult : 1;
-        flatAtk += item.mainStats.atk * atkMult;
+        flatAtk += ms.atk * atkMult;
       }
-      if (item.mainStats.def) {
+      if (ms.def) {
         // 기병 마갑 방어력 효율 +8%/Lv (중갑 기마술)
         const defMult = (unitId === 'cavalry' && slot.id === 'sub') ? (1 + cavArmorLv * 0.08) : 1;
-        flatDef += item.mainStats.def * defMult;
+        flatDef += ms.def * defMult;
       }
-      if (item.mainStats.hp) flatHp += item.mainStats.hp;
-      if (item.mainStats.atkSpeed) atkSpeedPct += item.mainStats.atkSpeed;
-      if (item.mainStats.blockRate) rawBlock += item.mainStats.blockRate;
+      if (ms.hp) flatHp += ms.hp;
+      if (ms.atkSpeed) atkSpeedPct += ms.atkSpeed;
+      if (ms.blockRate) rawBlock += ms.blockRate;
 
       if (item.subOptions) {
         item.subOptions.forEach(function (opt) {
@@ -1832,8 +1948,8 @@
   }
 
   function computeItemBaseScore(item) {
-    if (!item || !item.mainStats) return 0;
-    const ms = item.mainStats;
+    if (!item) return 0;
+    const ms = getEffectiveItemMainStats(item);
     const atkScore = (ms.atk || 0) * 10;
     const hpScore = (ms.hp || 0) * 2.5;
     const defScore = (ms.def || 0) * 8;
@@ -2776,6 +2892,9 @@
     if (runtime.ownerId === attackerId) {
       return { ok: false, msg: '이미 아군이 점령 중인 성입니다.' };
     }
+    if (!isCastleAdjacentToLord(state, attackerId, castleId)) {
+      return { ok: false, msg: '🔒 아군 영토(본성·점령지)와 선으로 직접 연결된 인접 관문·황실 성채만 공격할 수 있습니다!' };
+    }
     const shieldRem = getCastleShieldRemainingSec(state, castleId);
     if (shieldRem > 0) {
       const m = Math.ceil(shieldRem / 60);
@@ -2798,11 +2917,18 @@
     const prevOwnerName = prevOwnerObj ? formatLordLabel(state, prevOwnerObj, true) : '중립 수비대';
     const atkLabel = formatLordLabel(state, attacker, true);
 
+    // 반제국 연합 레이드 버프 판정 (방어자가 중앙 황실 성채 2개 이상 보유 시 발동)
+    const raidInfo = prevOwnerId ? getAntiEmpireRaidInfo(state, prevOwnerId, castleId) : { active: false, attackerStatBuffPct: 0, bountyGold: 0, grandCount: 0, stage: 0 };
+    const rawAtkStats = computeAllUnitStats(attacker, state);
+    const effAtkStats = raidInfo.active && raidInfo.attackerStatBuffPct > 0
+      ? applyRaidBuffToAllUnitStats(rawAtkStats, raidInfo.attackerStatBuffPct)
+      : rawAtkStats;
+
     const defenderSide = getCastleDefenderSide(state, castleId);
     const atkSide = {
-      name: atkLabel,
+      name: atkLabel + (raidInfo.active ? ' [반제국 연합 레이드 +' + raidInfo.attackerStatBuffPct + '%]' : ''),
       troops: cloneTroops(attacker.troops),
-      stats: computeAllUnitStats(attacker, state),
+      stats: effAtkStats,
       counterBonus: getLordCounterBonus(attacker)
     };
 
@@ -2810,7 +2936,10 @@
     attacker.troops = cloneTroops(res.attackerRemaining);
 
     let lootGold = 0;
+    let raidBountyGold = 0;
     let plunderHours = 0;
+    let shieldSecApplied = 0;
+    let attackerShieldRaidReductionPct = 0;
     let triggeredChallenger = false;
     let logEntry = null;
 
@@ -2822,23 +2951,31 @@
       runtime.scoreSyncedAtSec = nowSec;
       // 점령 직후 새 소유자 기준 수비 편성 초기화 (초기 선발대 25% 배치, 나머지는 보호막 기간 중 시간당 충원)
       initCapturedCastleGarrison(state, attackerId, castleId, 0.25);
-      // 성벽 요새화: 점령 직후 보호막 (기본 2시간 ~ 최대 4시간)
-      runtime.shieldExpiresAtSec = nowSec + getCastleShieldDurationSec(attacker);
+      // 성벽 요새화 + 황실 성채 2개+ 보유 시 보호시간 단축 반영
+      shieldSecApplied = getCastleShieldDurationSec(attacker, cfg, state);
+      const attackerRaidPenalty = getAntiEmpireRaidInfo(state, attackerId, castleId);
+      attackerShieldRaidReductionPct = attackerRaidPenalty.active ? attackerRaidPenalty.shieldReductionPct : 0;
+      runtime.shieldExpiresAtSec = nowSec + shieldSecApplied;
 
       attacker.stats.battlesWon += 1;
       attacker.stats.siegeWins = (attacker.stats.siegeWins || 0) + 1;
       attacker.stats.castlesCaptured += 1;
 
-      // 전리품 약탈 연구: 1~2시간 치 해당 성 세금 상당 골드 즉시 약탈
+      // 전리품 약탈 연구: 적 영주의 성 탈취 시 1~2시간 치 세금 약탈 (중립 성은 기본 보상)
       const plunderLv = (attacker.research && attacker.research.warPlunder) || 0;
-      if (plunderLv >= 1) {
+      if (prevOwnerId && plunderLv >= 1) {
         plunderHours = 1.0 + (plunderLv - 1) * 0.25;
         const hourlyCastleTax = PTE.Config.CASTLE_TYPES[cfg.type].taxPerTick * (3600 / PTE.Config.TAX_TICK_SECONDS);
         lootGold = Math.round(hourlyCastleTax * plunderHours);
       } else {
         lootGold = cfg.type === 'grand' ? 600 : 180;
       }
-      attacker.gold += lootGold;
+
+      // 반제국 연합 레이드 탈환 성공 추가 골드 현상금
+      if (raidInfo.active && raidInfo.bountyGold > 0) {
+        raidBountyGold = raidInfo.bountyGold;
+      }
+      attacker.gold += lootGold + raidBountyGold;
 
       if (prevOwnerId && isPrevChampion(state, prevOwnerId) && attackerId !== prevOwnerId) {
         triggeredChallenger = true;
@@ -2850,7 +2987,16 @@
         logEntry = addChronicle(
           state,
           'challenger',
-          '🔥 ' + atkLabel + '이(가) 직전 시즌 [제국의 황제]의 영토([' + castleName + '])를 탈취하며 [제국에 도전한 자]가 되었습니다! (1시간 세금 2배)',
+          '🔥 ' + atkLabel + '이(가) 직전 시즌 [제국의 황제]의 영토([' + castleName + '])를 탈취하며 [제국에 도전한 자]가 되었습니다! (1시간 세금 2배' +
+            (raidBountyGold > 0 ? ' · 반제국 연합 레이드 현상금 +' + raidBountyGold.toLocaleString() + 'G' : '') + ')',
+          nowMs
+        );
+      } else if (raidInfo.active) {
+        runtime.challengerBuff = null;
+        logEntry = addChronicle(
+          state,
+          'challenger',
+          '🔥⚔️ [반제국 연합 레이드 ' + raidInfo.stage + '단계] ' + atkLabel + '이(가) ' + prevOwnerName + '의 [' + castleName + ']을(를) 탈환했습니다! (현상금 +' + raidBountyGold.toLocaleString() + 'G)',
           nowMs
         );
       } else {
@@ -2897,8 +3043,13 @@
       castleName: castleName,
       prevOwnerName: prevOwnerName,
       lootGold: lootGold,
+      raidBountyGold: raidBountyGold,
+      raidInfo: raidInfo,
       plunderHours: plunderHours,
-      shieldHours: res.won ? +(getCastleShieldDurationSec(attacker) / 3600).toFixed(1) : 0,
+      shieldSeconds: res.won ? shieldSecApplied : 0,
+      shieldMinutes: res.won ? Math.round(shieldSecApplied / 60) : 0,
+      shieldHours: res.won ? +(shieldSecApplied / 3600).toFixed(2) : 0,
+      shieldReductionPct: res.won ? attackerShieldRaidReductionPct : 0,
       triggeredChallenger: triggeredChallenger,
       result: res
     };
@@ -4019,6 +4170,10 @@
     getLordSeasonScores: getLordSeasonScores,
     getChallengerBuffRemainingSec: getChallengerBuffRemainingSec,
     isChallengerBuffActive: isChallengerBuffActive,
+    getLordOwnedGrandCastleCount: getLordOwnedGrandCastleCount,
+    getAntiEmpireRaidInfo: getAntiEmpireRaidInfo,
+    isCastleAdjacentToLord: isCastleAdjacentToLord,
+    getAttackableCastleIds: getAttackableCastleIds,
     getCastleShieldDurationSec: getCastleShieldDurationSec,
     getCastleShieldRemainingSec: getCastleShieldRemainingSec,
     isCastleShielded: isCastleShielded,
@@ -4036,6 +4191,8 @@
     computeDefenseReduction: computeDefenseReduction,
     getTierLevelMultiplier: getTierLevelMultiplier,
     computeItemMainStats: computeItemMainStats,
+    getEffectiveItemMainStats: getEffectiveItemMainStats,
+    applyRaidBuffToAllUnitStats: applyRaidBuffToAllUnitStats,
     computeUnitStats: computeUnitStats,
     computeAllUnitStats: computeAllUnitStats,
     computeArmyPower: computeArmyPower,

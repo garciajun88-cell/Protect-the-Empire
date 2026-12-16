@@ -88,7 +88,7 @@
     }
   };
 
-  // 8티어 광석 정의 (111시간 주간 시즌 월 08:00~금 23:00 보정 · 일반=미스릴 / 광산 올인=오리하르콘, 티어 간 기본 스탯 1.90배)
+  // 8티어 광석 정의 (티어 배율 2.05배 · 레벨 배율 1.65배로 압축해 2티어 차이에서도 수비 분산 공략 가능)
   const MINERALS = {
     copper: {
       id: 'copper',
@@ -100,7 +100,7 @@
       tierBase: 1.0,
       craftOreCost: 30,
       miningBasePerMin: 1.75,
-      sellGoldPerOre: 0.42, // 20층 1시간(2,100개) ≈ 882G (소형 성 시간당 세금 5,520G의 약 16%)
+      sellGoldPerOre: 0.42,
       mineScorePerStage: 5,
       forgeUpgradeCosts: [0, 720, 1750, 3700, 7200],
       promoteToNextCost: 9500,
@@ -113,7 +113,7 @@
       icon: '🟡',
       color: '#d2ab58',
       badgeClass: 'tier-bronze',
-      tierBase: 4.75,
+      tierBase: 2.05,
       craftOreCost: 36,
       miningBasePerMin: 1.75,
       sellGoldPerOre: 0.46,
@@ -129,7 +129,7 @@
       icon: '⚪',
       color: '#9bb8d3',
       badgeClass: 'tier-iron',
-      tierBase: 22.5,
+      tierBase: 4.2,
       craftOreCost: 42,
       miningBasePerMin: 1.75,
       sellGoldPerOre: 0.50,
@@ -145,7 +145,7 @@
       icon: '🥈',
       color: '#dce6f2',
       badgeClass: 'tier-silver',
-      tierBase: 107,
+      tierBase: 8.6,
       craftOreCost: 48,
       miningBasePerMin: 1.75,
       sellGoldPerOre: 0.55,
@@ -161,7 +161,7 @@
       icon: '🥇',
       color: '#f5ca4c',
       badgeClass: 'tier-gold',
-      tierBase: 510,
+      tierBase: 17.6,
       craftOreCost: 54,
       miningBasePerMin: 1.75,
       sellGoldPerOre: 0.60,
@@ -177,7 +177,7 @@
       icon: '💎',
       color: '#67e8f9',
       badgeClass: 'tier-diamond',
-      tierBase: 2420,
+      tierBase: 36.1,
       craftOreCost: 60,
       miningBasePerMin: 1.75,
       sellGoldPerOre: 0.66,
@@ -193,7 +193,7 @@
       icon: '🔮',
       color: '#a78bfa',
       badgeClass: 'tier-mithril',
-      tierBase: 11500,
+      tierBase: 74.0,
       craftOreCost: 66,
       miningBasePerMin: 1.75,
       sellGoldPerOre: 0.72,
@@ -209,7 +209,7 @@
       icon: '🔥',
       color: '#fb7185',
       badgeClass: 'tier-orichalcum',
-      tierBase: 54600,
+      tierBase: 151.7,
       craftOreCost: 72,
       miningBasePerMin: 1.75,
       sellGoldPerOre: null, // 최종 티어 — 판매 잠금
@@ -534,29 +534,30 @@
       name: '성벽 요새화',
       icon: '🧱',
       maxLevel: 5,
-      bonusPerLevel: 0.4,
-      unit: '시간',
+      bonusPerLevel: 4,
+      unit: '분',
       effectFormatter: function (lv) {
-        const hrs = +(2 + lv * 0.4).toFixed(1);
-        return '점령 직후 보호막 ' + hrs + '시간 유지';
+        const smallMin = 20 + lv * 4;
+        const grandMin = 30 + lv * 6;
+        return '관문 보호막 ' + smallMin + '분 · 황실 성채 ' + grandMin + '분 (황실 2개+ 보유 시 단축)';
       },
-      desc: '성 점령 직후 적의 반격을 막아주는 보호막 지속 시간을 기본 2시간에서 최대 4시간까지 연장합니다.',
+      desc: '점령 직후 적의 반격을 막는 보호막을 연장합니다. (관문 20분→최대 40분, 황실 성채 30분→최대 60분 · 단 황실 성채 2개 이상 보유 시 단축)',
       costAt: function (lv) { return Math.floor(1500 * Math.pow(1.70, lv)); }
     }
   };
 
   const RESEARCH_ORDER = Object.keys(RESEARCH_CONFIG);
 
-  // 8개 본성 자리 (모두 빈 본성으로 시작 · 로그인한 플레이어가 동적 입장)
+  // 8개 본성 자리 (4개 황실 성채 권역별 2명씩 짝지어 배치 · 모두 빈 본성으로 시작)
   const CAPITAL_SLOTS = [
-    { capitalId: 'cap_0', slotIndex: 0, regionLabel: '남부 본성지',   defaultName: '남부 빈 본성',   color: '#e5b84b' },
-    { capitalId: 'cap_1', slotIndex: 1, regionLabel: '남서부 본성지', defaultName: '남서부 빈 본성', color: '#e05252' },
-    { capitalId: 'cap_2', slotIndex: 2, regionLabel: '서부 본성지',   defaultName: '서부 빈 본성',   color: '#4fc3e8' },
-    { capitalId: 'cap_3', slotIndex: 3, regionLabel: '북서부 본성지', defaultName: '북서부 빈 본성', color: '#90a4b8' },
-    { capitalId: 'cap_4', slotIndex: 4, regionLabel: '북부 본성지',   defaultName: '북부 빈 본성',   color: '#b06ef3' },
-    { capitalId: 'cap_5', slotIndex: 5, regionLabel: '북동부 본성지', defaultName: '북동부 빈 본성', color: '#f08c3a' },
-    { capitalId: 'cap_6', slotIndex: 6, regionLabel: '동부 본성지',   defaultName: '동부 빈 본성',   color: '#4ec47d' },
-    { capitalId: 'cap_7', slotIndex: 7, regionLabel: '남동부 본성지', defaultName: '남동부 빈 본성', color: '#e85da0' }
+    { capitalId: 'cap_0', slotIndex: 0, regionLabel: '남동측 본성지 (남부 황실령)', defaultName: '남동측 빈 본성', color: '#e5b84b' },
+    { capitalId: 'cap_1', slotIndex: 1, regionLabel: '남서측 본성지 (남부 황실령)', defaultName: '남서측 빈 본성', color: '#e05252' },
+    { capitalId: 'cap_2', slotIndex: 2, regionLabel: '서남측 본성지 (서부 황실령)', defaultName: '서남측 빈 본성', color: '#4fc3e8' },
+    { capitalId: 'cap_3', slotIndex: 3, regionLabel: '서북측 본성지 (서부 황실령)', defaultName: '서북측 빈 본성', color: '#90a4b8' },
+    { capitalId: 'cap_4', slotIndex: 4, regionLabel: '북서측 본성지 (북부 황실령)', defaultName: '북서측 빈 본성', color: '#b06ef3' },
+    { capitalId: 'cap_5', slotIndex: 5, regionLabel: '북동측 본성지 (북부 황실령)', defaultName: '북동측 빈 본성', color: '#f08c3a' },
+    { capitalId: 'cap_6', slotIndex: 6, regionLabel: '동북측 본성지 (동부 황실령)', defaultName: '동북측 빈 본성', color: '#4ec47d' },
+    { capitalId: 'cap_7', slotIndex: 7, regionLabel: '동남측 본성지 (동부 황실령)', defaultName: '동남측 빈 본성', color: '#e85da0' }
   ];
 
   const TAX_TICK_SECONDS = 60; // 111시간 주간 시즌 기준 1분 주기 세금 징수
@@ -575,7 +576,11 @@
     doubleScoreLastSeconds: 24 * 3600,                // 결전의 날 (목 23:00 ~ 금 23:00)
     doubleScoreStartSeconds: 87 * 3600,               // 111 - 24 = 87시간
     maxSeasonDays: 5,
-    baseShieldSeconds: 2 * 3600,                      // 점령 보호막 기본 2시간 (성벽 요새화로 최대 4시간)
+    baseShieldSeconds: 20 * 60,                       // 관문(소형 성) 기본 보호막 20분 (연구 Lv당 +4분, 최대 40분)
+    shieldConfig: {
+      small: { baseMinutes: 20, perResearchLvMinutes: 4 }, // 20분 + 최대 20분 = 40분
+      grand: { baseMinutes: 30, perResearchLvMinutes: 6 }  // 30분 + 최대 30분 = 60분
+    },
     territoryScorePerHour: {
       capital: 0,
       small: 10,
@@ -594,6 +599,35 @@
     mineMaxTotalScore: 4300,
     challengerBuffSeconds: 3600,
     challengerTaxMultiplier: 2
+  };
+
+  // 반제국 연합 레이드 설정 (중앙 황실 성채 2개 이상 보유 영주 견제 시스템)
+  const ANTI_EMPIRE_RAID_CONFIG = {
+    name: '반제국 연합 레이드',
+    tiers: {
+      2: {
+        stage: 1,
+        label: '1단계 (황실 2성 보유)',
+        shieldReductionPct: 30,  // 신규 점령 보호시간 -30%
+        attackerStatBuffPct: 20, // 공격자 전체 스탯(공/체/방) +20%
+        bountyTaxHours: 4        // 탈환 성공 시 해당 성 4시간 치 기본 세금 × 티어 보정
+      },
+      3: {
+        stage: 2,
+        label: '2단계 (황실 3성 보유)',
+        shieldReductionPct: 55,  // 신규 점령 보호시간 -55%
+        attackerStatBuffPct: 45, // 공격자 전체 스탯(공/체/방) +45%
+        bountyTaxHours: 7        // 탈환 성공 시 해당 성 7시간 치 기본 세금 × 티어 보정
+      },
+      4: {
+        stage: 3,
+        label: '3단계 (황실 4성 독식)',
+        shieldReductionPct: 80,  // 신규 점령 보호시간 -80%
+        attackerStatBuffPct: 75, // 공격자 전체 스탯(공/체/방) +75%
+        bountyTaxHours: 12       // 탈환 성공 시 해당 성 12시간 치 기본 세금 × 티어 보정
+      }
+    },
+    defenderTierBountyStep: 0.45 // 방어자 최고 대장간 티어당 현상금 +45% (구리 1.0x ~ 오리하르콘 4.15x)
   };
 
   // 주말 정비기간(새 시즌 자동 개막 시) 자동 밸런스 미세 조정 범위
@@ -755,9 +789,9 @@
   };
 
   const CASTLE_TYPES = {
-    capital: { label: '본성', taxPerTick: 66, captureable: false, radius: 22, scorePerHour: 0 },
-    small:   { label: '소형 성', taxPerTick: 92, captureable: true, radius: 14, scorePerHour: 10 },
-    grand:   { label: '중앙 대형 성', taxPerTick: 275, captureable: true, radius: 20, scorePerHour: 30 }
+    capital: { label: '본성', taxPerTick: 135, captureable: false, radius: 22, scorePerHour: 0 },
+    small:   { label: '관문', taxPerTick: 55,  captureable: true,  radius: 14, scorePerHour: 10 },
+    grand:   { label: '중앙 황실 성채', taxPerTick: 160, captureable: true, radius: 20, scorePerHour: 30 }
   };
 
   function buildContinentCastles() {
@@ -765,12 +799,15 @@
     const cy = 320;
     const castles = [];
 
+    // 4개 황실 성채 권역(남90° / 서180° / 북270° / 동0°) 양옆에 본성 2개씩 배치
+    // 최종 구조: (플레이어 본성) — (관문 2개) — (황실 성채 1개), 관문끼리 연결 없음, 중앙 4개 황실 성채 완전 연결(6선)
+    const capitalAngles = [67.5, 112.5, 157.5, 202.5, 247.5, 292.5, 337.5, 22.5];
     for (let i = 0; i < 8; i++) {
       const slot = CAPITAL_SLOTS[i];
-      const deg = 90 + i * 45;
+      const deg = capitalAngles[i];
       const rad = (deg * Math.PI) / 180;
-      const x = Math.round(cx + Math.cos(rad) * 412);
-      const y = Math.round(cy + Math.sin(rad) * 252);
+      const x = Math.round(cx + Math.cos(rad) * 425);
+      const y = Math.round(cy + Math.sin(rad) * 265);
       castles.push({
         id: 'cap_' + i,
         name: slot.defaultName,
@@ -786,18 +823,21 @@
     }
 
     const smallNames = [
-      '남부 초소', '잿빛 망루', '붉은 관문', '가시 요새',
-      '서부 관문', '빙결 보루', '안개 초소', '강철 망루',
-      '북부 관문', '검은 첨탑', '동북 초소', '황금 관문',
-      '동부 보루', '초원 망루', '황혼 초소', '수호 관문'
+      '남동 초소', '남부 망루', '붉은 관문', '남서 요새',
+      '서남 관문', '빙결 보루', '서북 초소', '강철 망루',
+      '북서 관문', '검은 첨탑', '북동 초소', '황금 관문',
+      '동북 보루', '초원 망루', '동남 초소', '수호 관문'
     ];
+    const smallAngleOffsets = [-10.5, 10.5];
     for (let i = 0; i < 16; i++) {
-      const deg = 78.75 + i * 22.5;
+      const capIdx = Math.floor(i / 2);
+      const localIdx = i % 2;
+      const deg = capitalAngles[capIdx] + smallAngleOffsets[localIdx];
       const rad = (deg * Math.PI) / 180;
-      const x = Math.round(cx + Math.cos(rad) * 292);
-      const y = Math.round(cy + Math.sin(rad) * 182);
-      // 각 본성(cap_0~cap_7)에서 가장 가까운 인접 중립 소형 성 1개씩(총 8개)을 '초반 입문 소형 성'으로 지정
-      const isStarterSmall = (i % 2 === 0);
+      const x = Math.round(cx + Math.cos(rad) * 288);
+      const y = Math.round(cy + Math.sin(rad) * 184);
+      // 각 본성(cap_0~cap_7)에 연결된 2개 관문 중 1개(총 8개)를 '초반 입문 관문'으로 지정
+      const isStarterSmall = (localIdx === 0);
       castles.push({
         id: 'small_' + i,
         name: smallNames[i],
@@ -806,10 +846,10 @@
         y: y,
         initialOwner: null,
         isStarterSmall: isStarterSmall,
-        starterForCapital: isStarterSmall ? ('cap_' + (i / 2)) : null,
+        starterForCapital: isStarterSmall ? ('cap_' + capIdx) : null,
         neutralTier: 'copper',
-        neutralLevel: isStarterSmall ? 6 : (12 + (i % 4) * 12),
-        neutralTroops: isStarterSmall ? 22 : (36 + (i % 4) * 10),
+        neutralLevel: isStarterSmall ? 6 : (18 + (capIdx % 4) * 10),
+        neutralTroops: isStarterSmall ? 22 : (38 + (capIdx % 4) * 8),
         neutralEquipRatio: isStarterSmall ? 0.25 : 1.0,
         neutralSubPower: isStarterSmall ? 0 : 0.12,
         neutralRatio: isStarterSmall
@@ -830,8 +870,8 @@
     for (let i = 0; i < grandSpecs.length; i++) {
       const g = grandSpecs[i];
       const rad = (g.deg * Math.PI) / 180;
-      const x = Math.round(cx + Math.cos(rad) * 124);
-      const y = Math.round(cy + Math.sin(rad) * 88);
+      const x = Math.round(cx + Math.cos(rad) * 130);
+      const y = Math.round(cy + Math.sin(rad) * 92);
       castles.push({
         id: g.id,
         name: g.name,
@@ -854,28 +894,32 @@
       if (byId[b].neighbors.indexOf(a) === -1) byId[b].neighbors.push(a);
     }
 
+    // 1) 본성 ↔ 자기 관문 2개 연결 (관문끼리 연결선 제거)
     for (let i = 0; i < 8; i++) {
-      const s1 = (i * 2) % 16;
-      const s2 = (i * 2 + 1) % 16;
+      const s1 = i * 2;
+      const s2 = i * 2 + 1;
       connect('cap_' + i, 'small_' + s1);
       connect('cap_' + i, 'small_' + s2);
     }
-    for (let i = 0; i < 16; i++) {
-      connect('small_' + i, 'small_' + ((i + 1) % 16));
-    }
+
+    // 2) 권역별 관문 4개(본성 2명분) ↔ 담당 황실 성채 1개 연결
     const grandLinks = [
-      ['grand_0', ['small_0', 'small_1', 'small_15', 'small_2']],
-      ['grand_1', ['small_4', 'small_5', 'small_3', 'small_6']],
-      ['grand_2', ['small_8', 'small_9', 'small_7', 'small_10']],
-      ['grand_3', ['small_12', 'small_13', 'small_11', 'small_14']]
+      ['grand_0', ['small_0', 'small_1', 'small_2', 'small_3']],
+      ['grand_1', ['small_4', 'small_5', 'small_6', 'small_7']],
+      ['grand_2', ['small_8', 'small_9', 'small_10', 'small_11']],
+      ['grand_3', ['small_12', 'small_13', 'small_14', 'small_15']]
     ];
     grandLinks.forEach(function (pair) {
       pair[1].forEach(function (sId) { connect(pair[0], sId); });
     });
+
+    // 3) 중앙 4개 황실 성채 완전 연결 (외곽 4변 + 대각선 2개 = 6개 연결선)
     connect('grand_0', 'grand_1');
     connect('grand_1', 'grand_2');
     connect('grand_2', 'grand_3');
     connect('grand_3', 'grand_0');
+    connect('grand_0', 'grand_2');
+    connect('grand_1', 'grand_3');
 
     return castles;
   }
@@ -903,12 +947,14 @@
         const rawTroops =
           mIdx === 0
             ? Math.round(7 + stage * 1.55 + (isBoss ? 2 : 0))
-            : Math.round(26 + mIdx * 29 + stage * 1.2 + (isBoss ? 3 : 0));
-        const highTierTroopScale = mIdx === 5 ? 1.05 : mIdx === 6 ? 1.11 : mIdx === 7 ? 1.04 : 1.0;
+            : Math.round(30 + mIdx * 34 + stage * 1.6 + (isBoss ? 5 : 0));
+        const highTierTroopScale = mIdx >= 4 ? 1.15 : mIdx >= 2 ? 1.08 : 1.0;
         const baseTroops = Math.round(rawTroops * highTierTroopScale);
 
         const equipRatio = mIdx === 0 && stage <= 4 ? 0.15 + (stage - 1) * 0.22 : 1.0;
-        const equipLevel = Math.min(70, Math.round(1 + ((stage - 1) / 19) * 64));
+        const equipLevel = mIdx === 0
+          ? Math.min(72, Math.round(1 + ((stage - 1) / 19) * 66))
+          : Math.min(84, Math.round(6 + ((stage - 1) / 19) * 76));
         const subOptPower = Math.min(
           0.38,
           Math.max(0, (stage - 9) * (0.014 + mIdx * 0.002))
@@ -928,7 +974,7 @@
           equipLevel: equipLevel,
           equipRatio: equipRatio,
           subOptPower: subOptPower,
-          firstClearGold: Math.round((860 + stage * 345) * Math.pow(1.71, mIdx) * (isBoss ? 1.70 : 1))
+          firstClearGold: Math.round((1120 + stage * 450) * Math.pow(1.76, mIdx) * (isBoss ? 1.75 : 1))
         });
       }
     });
@@ -972,8 +1018,8 @@
       summary: '점령한 성은 공격 병력과 별개로 관리되는 수비 병력을 배치해야 적의 침공을 막아낼 수 있습니다.',
       bullets: [
         '🛡️ <b>150% 수비 편성</b>: [수비 편성] 탭에서 훈련소 최대 병력의 150% 한도로 성마다 배치',
-        '⚖️ <b>병종 상성 (+30%)</b>: <b>🛡️ 보병 &gt; 🐎 기병 &gt; 🏹 궁병 &gt; 🛡️ 보병</b>',
-        '🧱 <b>점령 보호막</b>: 성을 점령하면 기본 2시간 동안 보호막이 발동됩니다.'
+        '🗺️ <b>인접 진격 &amp; 반제국 연합 레이드</b>: 연결된 관문·황실 성채만 공격 가능! 황실 성채 2개+ 독식 상대는 보호막 단축 + 공격 버프 발동',
+        '🧱 <b>점령 보호막</b>: 관문 기본 20분(최대 40분) · 황실 성채 기본 30분(최대 60분)'
       ]
     }
   ];
@@ -1062,6 +1108,7 @@
     GUIDE_MISSIONS: GUIDE_MISSIONS,
     TAX_TICK_SECONDS: TAX_TICK_SECONDS,
     SEASON_CONFIG: SEASON_CONFIG,
+    ANTI_EMPIRE_RAID_CONFIG: ANTI_EMPIRE_RAID_CONFIG,
     SEASON_BALANCE_PATCH_CONFIG: SEASON_BALANCE_PATCH_CONFIG,
     getKstDayIndex: getKstDayIndex,
     getNextDaily08KstMs: getNextDaily08KstMs,

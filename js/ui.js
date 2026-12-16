@@ -133,11 +133,14 @@
     }, 3600);
   }
 
-  function formatMainStats(mainStats) {
+  function formatMainStats(itemOrStats) {
+    const mainStats = (itemOrStats && itemOrStats.mineral && itemOrStats.slotId && PTE.Engine && PTE.Engine.getEffectiveItemMainStats)
+      ? PTE.Engine.getEffectiveItemMainStats(itemOrStats)
+      : (itemOrStats || {});
     const parts = [];
-    if (mainStats.atk) parts.push('공격력 +' + mainStats.atk);
-    if (mainStats.hp) parts.push('체력 +' + mainStats.hp);
-    if (mainStats.def) parts.push('방어력 +' + mainStats.def);
+    if (mainStats.atk) parts.push('공격력 +' + fmt(mainStats.atk));
+    if (mainStats.hp) parts.push('체력 +' + fmt(mainStats.hp));
+    if (mainStats.def) parts.push('방어력 +' + fmt(mainStats.def));
     if (mainStats.blockRate) parts.push('블럭 확률 +' + mainStats.blockRate + '%');
     if (mainStats.atkSpeed) parts.push('공격속도 +' + mainStats.atkSpeed + '%');
     return parts.join(' / ');
@@ -1169,6 +1172,12 @@
     const byId = {};
     castles.forEach(function (c) { byId[c.id] = c; });
 
+    const myUid = PTE.Engine.getMyLordId(state);
+    const attackableSet = {};
+    if (myUid && !state.isSpectator) {
+      PTE.Engine.getAttackableCastleIds(state, myUid).forEach(function (id) { attackableSet[id] = true; });
+    }
+
     const drawnEdges = {};
     let edgesSvg = '';
     castles.forEach(function (c) {
@@ -1177,12 +1186,13 @@
         if (drawnEdges[key]) return;
         drawnEdges[key] = true;
         const other = byId[nId];
+        const isGrandToGrand = c.type === 'grand' && other.type === 'grand';
         const isGrandEdge = c.type === 'grand' || other.type === 'grand';
         edgesSvg +=
           '<line x1="' + c.x + '" y1="' + c.y + '" x2="' + other.x + '" y2="' + other.y + '" ' +
-          'stroke="' + (isGrandEdge ? 'rgba(217,178,82,0.32)' : 'rgba(130,145,175,0.22)') + '" ' +
-          'stroke-width="' + (isGrandEdge ? '2.2' : '1.4') + '" ' +
-          'stroke-dasharray="' + (isGrandEdge ? '' : '4 4') + '" />';
+          'stroke="' + (isGrandToGrand ? 'rgba(232,190,89,0.55)' : isGrandEdge ? 'rgba(217,178,82,0.34)' : 'rgba(145,165,198,0.34)') + '" ' +
+          'stroke-width="' + (isGrandToGrand ? '2.4' : isGrandEdge ? '1.9' : '1.6') + '" ' +
+          'stroke-dasharray="' + (isGrandToGrand ? '' : '') + '" />';
       });
     });
 
@@ -1198,6 +1208,8 @@
       const isChampCapital = cfg.type === 'capital' && owner && PTE.Engine.isPrevChampion(state, owner.id);
       const chalRem = PTE.Engine.getChallengerBuffRemainingSec(state, cfg.id);
       const shieldRem = PTE.Engine.getCastleShieldRemainingSec(state, cfg.id);
+      const isAttackable = !!attackableSet[cfg.id] && shieldRem <= 0;
+      const ownerRaid = owner && cfg.type !== 'capital' ? PTE.Engine.getAntiEmpireRaidInfo(state, owner.id, cfg.id) : { active: false };
 
       let champAuraSvg = '';
       if (isChampCapital) {
@@ -1232,7 +1244,11 @@
           '<text x="' + cfg.x + '" y="' + (cfg.y + 4) + '" text-anchor="middle" font-size="10">' + (isNeutralStarter ? '🌱' : '🏯') + '</text>';
       }
 
-      // '제국에 도전한 자' 불꽃/깃발 + 성벽 보호막 표시
+      const attackableRingSvg = isAttackable && !isSelected
+        ? '<circle cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + (r + 5) + '" fill="none" stroke="' + (ownerRaid.active ? 'rgba(248,113,113,0.85)' : 'rgba(110,231,183,0.75)') + '" stroke-width="1.8" stroke-dasharray="3 3" />'
+        : '';
+
+      // '제국에 도전한 자' 불꽃/깃발 + 성벽 보호막 + 반제국 연합 레이드 표시
       let challengerSvg = '';
       if (chalRem > 0) {
         challengerSvg =
@@ -1245,6 +1261,12 @@
           '<g>' +
             '<circle cx="' + (cfg.x + r - 2) + '" cy="' + (cfg.y - r + 2) + '" r="8" fill="rgba(26,74,132,0.95)" stroke="#7cc8ff" stroke-width="1.2" />' +
             '<text x="' + (cfg.x + r - 2) + '" y="' + (cfg.y - r + 5) + '" text-anchor="middle" font-size="9">🛡️</text>' +
+          '</g>';
+      } else if (ownerRaid.active && owner.id !== myUid) {
+        challengerSvg =
+          '<g>' +
+            '<circle cx="' + (cfg.x + r - 2) + '" cy="' + (cfg.y - r + 2) + '" r="8" fill="rgba(185,28,28,0.95)" stroke="#fca5a5" stroke-width="1.2" />' +
+            '<text x="' + (cfg.x + r - 2) + '" y="' + (cfg.y - r + 5) + '" text-anchor="middle" font-size="9">🔥</text>' +
           '</g>';
       }
 
@@ -1264,6 +1286,7 @@
         '<g class="castle-node ' + (isEmptyCap ? 'is-empty-capital' : '') + '" data-castle-id="' + cfg.id + '">' +
           '<circle class="castle-hit-area" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + Math.max(26, r + 12) + '" />' +
           champAuraSvg +
+          attackableRingSvg +
           selRing +
           shapeSvg +
           challengerSvg +
@@ -1358,6 +1381,28 @@
         '</div>';
     }
 
+    // 반제국 연합 레이드 상태 배너 (방어자가 중앙 황실 성채 2개 이상 보유 시)
+    const ownerRaidInfo = typeInfo.captureable && owner
+      ? PTE.Engine.getAntiEmpireRaidInfo(state, owner.id, selectedCfg.id)
+      : { active: false };
+    let raidNoteHtml = '';
+    if (ownerRaidInfo.active) {
+      if (owner.id !== myUid) {
+        raidNoteHtml =
+          '<div class="challenger-box" style="border-color:rgba(248,113,113,0.6);background:rgba(127,29,29,0.32);">' +
+            '🔥⚔️ <b>[' + escapeHtml(ownerRaidInfo.name) + ' ' + ownerRaidInfo.stage + '단계]</b> 발동 중! <small>(상대 황실 성채 ' + ownerRaidInfo.grandCount + '개 보유)</small><br/>' +
+            '· 공격 시 아군 전투력 <b class="text-emerald">+' + ownerRaidInfo.attackerStatBuffPct + '%</b> 버프 · 상대 신규 보호막 <b>-' + ownerRaidInfo.shieldReductionPct + '%</b><br/>' +
+            '· 탈환 성공 시 추가 현상금 <b class="text-gold">+' + fmt(ownerRaidInfo.bountyGold) + ' G</b> 지급!' +
+          '</div>';
+      } else {
+        raidNoteHtml =
+          '<div class="shield-box" style="border-color:rgba(245,158,11,0.55);background:rgba(120,53,15,0.28);">' +
+            '⚠️ <b>[' + escapeHtml(ownerRaidInfo.name) + ' ' + ownerRaidInfo.stage + '단계] 견제 대상</b> (황실 성채 ' + ownerRaidInfo.grandCount + '개 보유)<br/>' +
+            '· 신규 점령 보호시간 <b>-' + ownerRaidInfo.shieldReductionPct + '%</b> 단축 · 적 공격 시 공격자 전투력 <b>+' + ownerRaidInfo.attackerStatBuffPct + '%</b> 버프 적용' +
+          '</div>';
+      }
+    }
+
     let defenderHtml = '';
     let actionBtnHtml = '';
 
@@ -1379,11 +1424,17 @@
       const intel = PTE.Engine.getCastleScoutIntel(state, selectedCfg.id, myUid);
       const defSide = intel.defSide;
       const defPower = PTE.Engine.computeSidePower(defSide);
+      let effectivePlayerPower = playerPower;
+      if (player && ownerRaidInfo.active && owner && owner.id !== myUid) {
+        const buffedStats = PTE.Engine.applyRaidBuffToAllUnitStats(PTE.Engine.computeAllUnitStats(player, state), ownerRaidInfo.attackerStatBuffPct);
+        effectivePlayerPower = PTE.Engine.computeSidePower({ troops: player.troops, stats: buffedStats });
+      }
+      const isAdjacent = !!(myUid && PTE.Engine.isCastleAdjacentToLord(state, myUid, selectedCfg.id));
       const ratioTag = !player
         ? '<span class="badge">관전</span>'
-        : (playerPower >= defPower * 1.1
+        : (effectivePlayerPower >= defPower * 1.1
           ? '<span class="badge badge-emerald">우세 예상</span>'
-          : playerPower >= defPower * 0.85
+          : effectivePlayerPower >= defPower * 0.85
             ? '<span class="badge badge-gold">접전 예상</span>'
             : '<span class="badge badge-crimson">열세 주의</span>');
 
@@ -1417,17 +1468,19 @@
           '</div>';
       }
 
+      const raidPowerNote = (player && ownerRaidInfo.active && owner && owner.id !== myUid)
+        ? ' <span class="text-emerald" style="font-size:12px;">(레이드 적용 내 전투력 ' + fmt(effectivePlayerPower) + ')</span>'
+        : (player ? ' <span class="text-sub" style="font-size:12px;">(내 전투력 ' + fmt(playerPower) + ')</span>' : '');
+
       defenderHtml =
         '<div class="info-box" style="margin-top:8px;">' +
           '<div class="info-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
             '<span>수비군: ' + escapeHtml(defSide.name) + '</span>' + ratioTag +
           '</div>' +
           (defSide.isNeutral && selectedCfg.isStarterSmall
-            ? '<div style="font-size:11.5px;color:var(--emerald);margin:4px 0 2px;">🌱 초반 입문 소형 성 · 구리 초반 장비 3~4부위로 1회 공격 점령 가능!</div>'
+            ? '<div style="font-size:11.5px;color:var(--emerald);margin:4px 0 2px;">🌱 초반 입문 관문 · 구리 초반 장비 3~4부위로 1회 공격 점령 가능!</div>'
             : '') +
-          '<div class="info-value">예상 전투력: <span class="text-crimson">' + fmt(defPower) + '</span>' +
-            (player ? ' <span class="text-sub" style="font-size:12px;">(내 전투력 ' + fmt(playerPower) + ')</span>' : '') +
-          '</div>' +
+          '<div class="info-value">예상 전투력: <span class="text-crimson">' + fmt(defPower) + '</span>' + raidPowerNote + '</div>' +
           troopIntelHtml +
         '</div>';
 
@@ -1444,6 +1497,14 @@
             '<b class="text-emerald">주둔 ' + fmt(curDefTotal) + ' / 목표 ' + fmt(tgtDefTotal) + '명</b>' +
           '</div>' +
           '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">🛡️ 수비 편성하기</button>';
+      } else if (!isAdjacent) {
+        const linkedNames = selectedCfg.neighbors.map(function (nId) { return PTE.Engine.getCastleName(state, nId); }).join(', ');
+        actionBtnHtml =
+          '<div class="info-box" style="margin-top:8px;font-size:12px;color:var(--text-sub);">' +
+            '🔒 <b>인접 영토 연결 필요</b> — 아군 영토와 선으로 직접 연결된 성만 공격할 수 있습니다.<br/>' +
+            '<small class="text-muted">연결 거점: ' + escapeHtml(linkedNames) + '</small>' +
+          '</div>' +
+          '<button class="btn" disabled style="width:100%;margin-top:8px;">🔒 인접 영토와 연결되지 않음 (공격 불가)</button>';
       } else if (shieldRem > 0) {
         actionBtnHtml = '<button class="btn" disabled style="width:100%;margin-top:10px;">🛡️ 점령 보호막 발동 중 (' + fmtTime(shieldRem) + ' 남음)</button>';
       } else if (playerTroopsTotal <= 0) {
@@ -1455,7 +1516,9 @@
             '<span class="text-sub" style="font-size:12px;">공성전 전투 연출</span>' +
             buildAnimSwitchHtml(animOn, '애니메이션 ' + (animOn ? 'ON' : 'OFF')) +
           '</div>' +
-          '<button class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">⚔️ [' + escapeHtml(selectedName) + '] 공성전 출정</button>';
+          '<button class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">' +
+            (ownerRaidInfo.active ? '🔥⚔️ [반제국 연합 레이드] ' : '⚔️ ') +
+            '[' + escapeHtml(selectedName) + '] 공성전 출정</button>';
       }
     }
 
@@ -1507,11 +1570,11 @@
         '<div class="map-stage-wrap">' +
           '<div class="map-legend">' +
             '<span class="legend-item">🏰 본성 (점령 불가)</span>' +
-            '<span class="legend-item">🔒 빈 본성 (입장 대기·불가침)</span>' +
-            '<span class="legend-item">🌱 입문 소형 성 (초반 추천)</span>' +
-            '<span class="legend-item">🏯 소형 성 (10점/시)</span>' +
-            '<span class="legend-item">👑 대형 성 (30점/시)</span>' +
-            '<span class="legend-item">🔥🚩 제국에 도전한 자 (세금 2배)</span>' +
+            '<span class="legend-item">🌱 입문 관문</span>' +
+            '<span class="legend-item">🏯 관문 (10점/시)</span>' +
+            '<span class="legend-item">👑 황실 성채 (30점/시 · 4곳 상호연결)</span>' +
+            '<span class="legend-item">🔗 인접 영토만 공격 가능</span>' +
+            '<span class="legend-item">🔥 반제국 연합 레이드 (황실 2성+)</span>' +
             (isFinalDay ? '<span class="badge badge-crimson">🔥 결전의 날 (목 23:00~금 23:00) 영토 점수 2배!</span>' : '') +
           '</div>' +
           '<div class="map-zoom-toolbar">' +
@@ -1548,6 +1611,7 @@
               '</div>' +
             '</div>' +
             challengerNoteHtml +
+            raidNoteHtml +
             shieldNoteHtml +
             defenderHtml +
             actionBtnHtml +
@@ -2732,7 +2796,7 @@
         const mwBadge = equipped.level > 100 ? ' <span class="badge badge-masterwork">✨명품</span>' : '';
         bodyHtml =
           '<div class="slot-item-name" style="color:' + mineralColor(equipped.mineral) + '">' + equipped.name + ' Lv.' + equipped.level + mwBadge + '</div>' +
-          '<div class="slot-stat-line">' + formatMainStats(equipped.mainStats) + '</div>' +
+          '<div class="slot-stat-line">' + formatMainStats(equipped) + '</div>' +
           subLines;
       }
 
@@ -2819,7 +2883,7 @@
         ? '<div class="latest-craft-compare-strip">' +
             '<span class="text-sub">현재 장착:</span> ' +
             '<b style="color:' + mineralColor(curItem.mineral) + '">' + curItem.name + ' Lv.' + curItem.level + '</b> ' +
-            '<span class="text-sub">(' + formatMainStats(curItem.mainStats) + ')</span>' +
+            '<span class="text-sub">(' + formatMainStats(curItem) + ')</span>' +
           '</div>'
         : '<div class="latest-craft-compare-strip text-emerald">✨ 현재 빈 슬롯입니다 — 바로 장착하면 즉시 전투력이 상승합니다!</div>';
 
@@ -2838,7 +2902,7 @@
               '<span class="slot-item-name" style="color:' + mineralColor(pending.mineral) + ';font-size:15px;">' + pending.name + ' Lv.' + pending.level + '</span>' +
               (pending.level > 100 ? '<span class="badge badge-masterwork">✨ Lv.101 명품!</span>' : '') +
             '</div>' +
-            '<div class="slot-stat-line" style="font-size:13px;margin:4px 0;">' + formatMainStats(pending.mainStats) + '</div>' +
+            '<div class="slot-stat-line" style="font-size:13px;margin:4px 0;">' + formatMainStats(pending) + '</div>' +
             (pending.subOptions && pending.subOptions.length
               ? '<div class="latest-craft-subs">' + pending.subOptions.map(function (o) { return '<span class="slot-sub-pill">• ' + formatSubOption(o) + '</span>'; }).join('') + '</div>'
               : '<div class="text-muted" style="font-size:11.5px;">부가옵션 없음</div>') +
@@ -2865,7 +2929,7 @@
           '</div>' +
           '<div class="latest-craft-body" style="font-size:12.5px;">' +
             '<span style="color:' + mineralColor(nItem.mineral) + ';font-weight:700;">' + (nUnit ? nUnit.icon + ' ' : '') + nItem.name + ' Lv.' + nItem.level + '</span> ' +
-            '<span class="text-sub">(' + formatMainStats(nItem.mainStats) + ')</span><br/>' +
+            '<span class="text-sub">(' + formatMainStats(nItem) + ')</span><br/>' +
             '<span class="text-emerald">하위 장비 자동 분해 완료 → ' + escapeHtml(notice.mineralName) + ' 광석 <b>+' + fmt(notice.refundOre) + '개</b> 환급 (' + notice.refundPct + '%)</span>' +
           '</div>' +
         '</div>';
@@ -2941,7 +3005,7 @@
                   '<button type="button" class="btn-lock-toggle ' + (isLocked ? 'locked' : '') + '" data-action="toggle-inv-lock" data-item-id="' + item.id + '" title="' + (isLocked ? '잠금 해제' : '잠금 설정 (일괄 분해 제외)') + '">' + (isLocked ? '🔒' : '🔓') + '</button>' +
                 '</div>' +
               '</div>' +
-              '<div class="slot-stat-line">' + formatMainStats(item.mainStats) + ' · <small>' + pDeltaText + '</small></div>' +
+              '<div class="slot-stat-line">' + formatMainStats(item) + ' · <small>' + pDeltaText + '</small></div>' +
               subsHtml +
               reasonLine +
             '</div>' +
@@ -3824,16 +3888,32 @@
         ? '<div class="challenger-box" style="margin-bottom:10px;">🔥 <b>[제국에 도전한 자] 발동!</b> 직전 시즌 [제국의 황제]의 영토를 탈취해 지금부터 1시간 동안 해당 영토 세금이 <b>2배</b>로 징수됩니다!</div>'
         : '';
 
-      const shieldNote = report.shieldHours > 0
-        ? '<div class="shield-box" style="margin-bottom:10px;">🛡️ <b>점령 보호막 활성화</b> — 지금부터 <b>' + report.shieldHours + '시간</b> 동안 외부 공격으로부터 보호됩니다.</div>'
+      const raidBanner = report.raidInfo && report.raidInfo.active
+        ? '<div class="challenger-box" style="margin-bottom:10px;border-color:rgba(248,113,113,0.6);background:rgba(127,29,29,0.34);">🔥⚔️ <b>[' + escapeHtml(report.raidInfo.name) + ' ' + report.raidInfo.stage + '단계]</b> (상대 황실 성채 ' + report.raidInfo.grandCount + '개 보유)<br/>아군 전투력 <b>+' + report.raidInfo.attackerStatBuffPct + '%</b> 버프 적용' + (report.raidBountyGold > 0 ? ' · 탈환 현상금 <b class="text-gold">+' + fmt(report.raidBountyGold) + ' 골드</b> 추가 획득!' : '') + '</div>'
         : '';
+
+      const shieldMinVal = typeof report.shieldMinutes === 'number' && report.shieldMinutes > 0
+        ? report.shieldMinutes
+        : (report.shieldHours > 0 ? Math.round(report.shieldHours * 60) : 0);
+      const shieldRedNote = report.shieldReductionPct > 0
+        ? ' <small class="text-crimson">(황실 성채 2개+ 보유로 보호시간 -' + report.shieldReductionPct + '% 단축)</small>'
+        : '';
+      const shieldNote = shieldMinVal > 0
+        ? '<div class="shield-box" style="margin-bottom:10px;">🛡️ <b>점령 보호막 활성화</b> — 지금부터 <b>' + shieldMinVal + '분</b> 동안 외부 공격으로부터 보호됩니다.' + shieldRedNote + '</div>'
+        : '';
+
+      const totalSiegeGold = (report.lootGold || 0) + (report.raidBountyGold || 0);
+      const goldBreakdownLabel = report.raidBountyGold > 0
+        ? '전리품 ' + fmt(report.lootGold) + 'G + 레이드 현상금 ' + fmt(report.raidBountyGold) + 'G'
+        : (report.plunderHours > 0 ? '전리품 약탈 ' + report.plunderHours + '시간 치' : '점령 보상');
 
       bodyEl.innerHTML =
         chalBanner +
+        raidBanner +
         shieldNote +
         '<div class="castle-info-grid" style="margin-top:0;">' +
           '<div class="info-box"><div class="info-label">전투 결과 (' + res.turns + '턴)</div><div class="info-value ' + (res.won ? 'text-emerald' : 'text-crimson') + '">' + (res.won ? '🏆 공성 승리 — 영토 점령!' : '💀 공성 패배 — 병력 후퇴') + '</div></div>' +
-          '<div class="info-box"><div class="info-label">약탈 골드 보상' + (report.plunderHours > 0 ? ' (전리품 약탈 ' + report.plunderHours + '시간 치)' : '') + '</div><div class="info-value text-gold">+' + fmt(report.lootGold) + ' 골드</div></div>' +
+          '<div class="info-box"><div class="info-label">획득 골드 (' + goldBreakdownLabel + ')</div><div class="info-value text-gold">+' + fmt(totalSiegeGold) + ' 골드</div></div>' +
           '<div class="info-box"><div class="info-label">아군 잔존 병력</div><div class="info-value">보 ' + res.attackerRemaining.infantry + ' / 기 ' + res.attackerRemaining.cavalry + ' / 궁 ' + res.attackerRemaining.archer + '</div></div>' +
           '<div class="info-box"><div class="info-label">적 수비대 잔존</div><div class="info-value">보 ' + res.defenderRemaining.infantry + ' / 기 ' + res.defenderRemaining.cavalry + ' / 궁 ' + res.defenderRemaining.archer + '</div></div>' +
         '</div>' +
@@ -4163,7 +4243,7 @@
                 '</div>' +
                 tagHtml +
               '</div>' +
-              '<div class="slot-stat-line">' + formatMainStats(item.mainStats) + ' · <small>' + deltaText + '</small></div>' +
+              '<div class="slot-stat-line">' + formatMainStats(item) + ' · <small>' + deltaText + '</small></div>' +
               subsHtml +
               reasonLine +
             '</div>' +
@@ -4267,6 +4347,23 @@
     if (chalRem > 0) {
       detailHtml += '<div class="challenger-box">🔥🚩 <b>[제국에 도전한 자]</b> 세금 2배 적용 중 · 남은 시간 <b>' + fmtMinSec(chalRem) + '</b></div>';
     }
+    const sheetRaidInfo = typeInfo.captureable && owner
+      ? PTE.Engine.getAntiEmpireRaidInfo(state, owner.id, castleId)
+      : { active: false };
+    if (sheetRaidInfo.active) {
+      if (owner.id !== myUid) {
+        detailHtml +=
+          '<div class="challenger-box" style="border-color:rgba(248,113,113,0.6);background:rgba(127,29,29,0.32);">' +
+            '🔥⚔️ <b>[' + escapeHtml(sheetRaidInfo.name) + ' ' + sheetRaidInfo.stage + '단계]</b> (황실 ' + sheetRaidInfo.grandCount + '성 보유)<br/>' +
+            '공격 전투력 <b class="text-emerald">+' + sheetRaidInfo.attackerStatBuffPct + '%</b> · 상대 보호막 <b>-' + sheetRaidInfo.shieldReductionPct + '%</b> · 현상금 <b class="text-gold">+' + fmt(sheetRaidInfo.bountyGold) + 'G</b>' +
+          '</div>';
+      } else {
+        detailHtml +=
+          '<div class="shield-box" style="border-color:rgba(245,158,11,0.55);background:rgba(120,53,15,0.28);">' +
+            '⚠️ <b>[' + escapeHtml(sheetRaidInfo.name) + ' ' + sheetRaidInfo.stage + '단계] 견제 대상</b> — 신규 보호막 <b>-' + sheetRaidInfo.shieldReductionPct + '%</b> · 적 공격 시 <b>+' + sheetRaidInfo.attackerStatBuffPct + '%</b>' +
+          '</div>';
+      }
+    }
     if (shieldRem > 0) {
       detailHtml += '<div class="shield-box">🛡️ <b>점령 보호막 발동 중</b> · 남은 시간 <b>' + fmtTime(shieldRem) + '</b></div>';
     }
@@ -4279,6 +4376,12 @@
       const intel = PTE.Engine.getCastleScoutIntel(state, castleId, myUid);
       const defSide = intel.defSide;
       const defPower = PTE.Engine.computeSidePower(defSide);
+      let sheetPlayerPower = playerPower;
+      if (player && sheetRaidInfo.active && owner && owner.id !== myUid) {
+        const buffedStats = PTE.Engine.applyRaidBuffToAllUnitStats(PTE.Engine.computeAllUnitStats(player, state), sheetRaidInfo.attackerStatBuffPct);
+        sheetPlayerPower = PTE.Engine.computeSidePower({ troops: player.troops, stats: buffedStats });
+      }
+      const isSheetAdjacent = !!(myUid && PTE.Engine.isCastleAdjacentToLord(state, myUid, castleId));
       let troopLine = '';
       if (intel.mode === 'none') {
         troopLine = '<div class="text-sub" style="font-size:12px;margin-top:6px;">🔭 정찰망 미구축 — 추정 총 병력 약 <b>' + PTE.Engine.getTotalTroops(defSide.troops) + '명</b></div>';
@@ -4298,9 +4401,13 @@
             (defSide.isNeutral && cfg.isStarterSmall ? '<span class="badge badge-emerald">🌱 입문 추천</span>' : '') +
           '</div>' +
           (defSide.isNeutral && cfg.isStarterSmall
-            ? '<div style="font-size:11.5px;color:var(--emerald);margin:4px 0 2px;">초반 입문 소형 성 · 구리 초반 장비 3~4부위로 안정적 점령 가능!</div>'
+            ? '<div style="font-size:11.5px;color:var(--emerald);margin:4px 0 2px;">초반 입문 관문 · 구리 초반 장비 3~4부위로 안정적 점령 가능!</div>'
             : '') +
-          '<div class="info-value">예상 전투력 <span class="text-crimson">' + fmt(defPower) + '</span>' + (player ? ' <small class="text-sub">(내 전투력 ' + fmt(playerPower) + ')</small>' : '') + '</div>' +
+          '<div class="info-value">예상 전투력 <span class="text-crimson">' + fmt(defPower) + '</span>' +
+            (player && sheetRaidInfo.active && owner && owner.id !== myUid
+              ? ' <small class="text-emerald">(레이드 적용 내 전투력 ' + fmt(sheetPlayerPower) + ')</small>'
+              : (player ? ' <small class="text-sub">(내 전투력 ' + fmt(playerPower) + ')</small>' : '')) +
+          '</div>' +
           troopLine +
         '</div>';
 
@@ -4314,12 +4421,17 @@
         detailHtml +=
           '<div class="info-box" style="margin-top:8px;font-size:12.5px;">✓ 아군 점령지 · 주둔 <b class="text-emerald">' + fmt(curDefTotal) + ' / ' + fmt(tgtDefTotal) + '명</b></div>' +
           '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">🛡️ 수비 편성하기</button>';
+      } else if (!isSheetAdjacent) {
+        const linkedNames = cfg.neighbors.map(function (nId) { return PTE.Engine.getCastleName(state, nId); }).join(', ');
+        detailHtml +=
+          '<div class="info-box" style="margin-top:8px;font-size:12px;color:var(--text-sub);">🔒 <b>인접 영토 연결 필요</b> (연결 거점: ' + escapeHtml(linkedNames) + ')</div>' +
+          '<button type="button" class="btn" disabled style="width:100%;margin-top:8px;">🔒 인접 영토와 연결되지 않음</button>';
       } else if (shieldRem > 0) {
         detailHtml += '<button type="button" class="btn" disabled style="width:100%;margin-top:10px;">🛡️ 보호막 종료 후 공격 가능</button>';
       } else if (playerTroopsTotal <= 0) {
         detailHtml += '<button type="button" class="btn btn-gold" data-nav-jump="barracks" data-close-sheet="true" style="width:100%;margin-top:10px;">병력 전멸 — 훈련소로 이동</button>';
       } else {
-        detailHtml += '<button type="button" class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">⚔️ [' + escapeHtml(name) + '] 공성전 출정</button>';
+        detailHtml += '<button type="button" class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">' + (sheetRaidInfo.active ? '🔥⚔️ [반제국 연합 레이드] ' : '⚔️ ') + '[' + escapeHtml(name) + '] 공성전 출정</button>';
       }
     }
 
@@ -4354,7 +4466,7 @@
         '<div class="info-box">' +
           '<div class="info-label">현재 장착 장비 (기본 전투력 점수 ' + fmt(baseScore) + ')</div>' +
           '<div class="slot-item-name" style="color:' + mineralColor(equipped.mineral) + ';font-size:15px;">' + equipped.name + ' Lv.' + equipped.level + '</div>' +
-          '<div class="slot-stat-line" style="font-size:13.5px;margin:6px 0;">' + formatMainStats(equipped.mainStats) + '</div>' +
+          '<div class="slot-stat-line" style="font-size:13.5px;margin:6px 0;">' + formatMainStats(equipped) + '</div>' +
           subsHtml +
         '</div>';
     }
