@@ -846,72 +846,294 @@
   function formatSeasonBalancePatchSummary(patch) {
     const p = patch || {};
     const parts = [];
-    function fmtSigned(label, v) {
+    function fmtSigned(label, v, unit) {
       if (!v) return;
-      parts.push(label + ' ' + (v > 0 ? '+' + v : String(v)) + '%');
+      parts.push(label + ' ' + (v > 0 ? '+' + v : String(v)) + (unit || '%'));
     }
-    fmtSigned('채굴량', p.miningPct || 0);
-    fmtSigned('세금', p.taxPct || 0);
-    fmtSigned('무기 스탯', p.weaponStatPct || 0);
-    fmtSigned('연구 비용', p.researchCostPct || 0);
+    const ub = p.unitStatBonus || {};
+    fmtSigned('🛡️보병', ub.infantry || 0, '%');
+    fmtSigned('🐎기병', ub.cavalry || 0, '%');
+    fmtSigned('🏹궁병', ub.archer || 0, '%');
+    fmtSigned('⛏️채굴량', p.miningPct || 0, '%');
+    fmtSigned('👑세금', p.taxPct || 0, '%');
+    fmtSigned('⚒️제작 부옵확률', p.craftSubOptShiftPct || 0, '%p');
+    fmtSigned('✨제작 고Lv보정', p.craftHighLvBias || 0, '%');
+    fmtSigned('⚔️무기 스탯', p.weaponStatPct || 0, '%');
+    fmtSigned('📚연구 비용', p.researchCostPct || 0, '%');
     return parts.length > 0 ? parts.join(' · ') : '표준 밸런스 (변동 없음)';
   }
 
-  function generateSeasonBalancePatch(seasonNumber, nowMs) {
-    const cfg = PTE.Config.SEASON_BALANCE_PATCH_CONFIG || {
-      miningPctOptions: [-4, -2, 0, 2, 4, 6, 8],
-      taxPctOptions: [-4, -2, 0, 2, 4, 6, 8],
-      weaponStatPctOptions: [-4, -2, 0, 2, 4, 6],
-      researchCostPctOptions: [-8, -6, -4, -2, 0, 2, 4]
-    };
-    function pick(arr) {
-      return arr[Math.floor(Math.random() * arr.length)];
-    }
+  /**
+   * 주말 자동 정비: 전 시즌 실데이터를 분석해 다음 시즌 밸런스 패치를 자동 생성
+   * - 병종 편성 비율/상위권 편중 분석 -> 비주류 병종 상향 · 과편중 병종 조정
+   * - 평균 광산 층수 분석 -> 광물 채굴량 조절
+   * - 제작 횟수/점수 격차 분석 -> 제작 부가옵션 확률 및 고레벨 보정 조절
+   * - 연구/세금 격차 분석 -> 세금·연구 비용 소폭 조정
+   */
+  function generateSeasonBalancePatch(seasonNumber, nowMs, state, rankings) {
+    const nextSeasonNum = Math.max(1, Math.floor(seasonNumber || 1));
+    const lordsList = state && state.lords
+      ? Object.keys(state.lords).map(function (id) { return state.lords[id]; }).filter(function (l) { return !!(l && l.capitalId); })
+      : [];
+    const rankList = Array.isArray(rankings) ? rankings : [];
 
+    const unitStatBonus = { infantry: 0, cavalry: 0, archer: 0 };
     let miningPct = 0;
     let taxPct = 0;
     let weaponStatPct = 0;
     let researchCostPct = 0;
+    let craftSubOptShiftPct = 0;
+    let craftHighLvBias = 0;
+    const reasons = [];
 
-    // 과도한 전체 너프/인플레를 피하면서 매 시즌 신선한 소폭 밸런스 조정 생성
-    for (let attempt = 0; attempt < 24; attempt++) {
-      miningPct = pick(cfg.miningPctOptions);
-      taxPct = pick(cfg.taxPctOptions);
-      weaponStatPct = pick(cfg.weaponStatPctOptions);
-      researchCostPct = pick(cfg.researchCostPctOptions);
-      const changedCount =
-        (miningPct !== 0 ? 1 : 0) +
-        (taxPct !== 0 ? 1 : 0) +
-        (weaponStatPct !== 0 ? 1 : 0) +
-        (researchCostPct !== 0 ? 1 : 0);
-      const netEco = miningPct + taxPct - researchCostPct; // 높을수록 성장 친화
-      if (changedCount >= 2 && netEco >= -2 && netEco <= 14) {
-        break;
+    if (lordsList.length > 0) {
+      // 1) 병종 사용률 분석 (전체 평균 + 1위 주력 편중)
+      const ratioSum = { infantry: 0, cavalry: 0, archer: 0 };
+      let totalMine = 0;
+      let totalCraft = 0;
+      let totalResLv = 0;
+
+      lordsList.forEach(function (l) {
+        const fr = l.formationRatio || { infantry: 34, cavalry: 33, archer: 33 };
+        ratioSum.infantry += Number(fr.infantry) || 0;
+        ratioSum.cavalry += Number(fr.cavalry) || 0;
+        ratioSum.archer += Number(fr.archer) || 0;
+        totalMine += getLordMineTotalCleared(l);
+        totalCraft += (l.stats && l.stats.itemsCrafted) || 0;
+        PTE.Config.RESEARCH_ORDER.forEach(function (rId) {
+          totalResLv += (l.research && l.research[rId]) || 0;
+        });
+      });
+
+      const n = lordsList.length;
+      const avgRatio = {
+        infantry: ratioSum.infantry / n,
+        cavalry: ratioSum.cavalry / n,
+        archer: ratioSum.archer / n
+      };
+      const avgMine = totalMine / n;
+      const avgCraft = totalCraft / n;
+      const avgResLv = totalResLv / n;
+
+      // 1위 vs 중하위권 격차 분석
+      let scoreGapRatio = 1.0;
+      if (rankList.length >= 2) {
+        const topScore = Math.max(1, Number(rankList[0].totalScore) || 1);
+        const rest = rankList.slice(1);
+        const restAvg = rest.reduce(function (acc, r) { return acc + (Number(r.totalScore) || 0); }, 0) / Math.max(1, rest.length);
+        scoreGapRatio = topScore / Math.max(1, restAvg);
       }
+
+      // 1위 주력 병종 편중 체크
+      const topLord = rankList[0] && state.lords[rankList[0].lordId] ? state.lords[rankList[0].lordId] : null;
+      const topRatio = topLord && topLord.formationRatio ? topLord.formationRatio : null;
+
+      const sortedUnits = PTE.Config.UNIT_ORDER.slice().sort(function (a, b) {
+        return avgRatio[b] - avgRatio[a];
+      });
+      const mostUnit = sortedUnits[0];
+      const leastUnit = sortedUnits[2];
+      const topDominantUnit = topRatio
+        ? PTE.Config.UNIT_ORDER.find(function (u) { return (Number(topRatio[u]) || 0) >= 55; })
+        : null;
+
+      if (topDominantUnit || avgRatio[mostUnit] >= 42) {
+        const nerfUnit = topDominantUnit || mostUnit;
+        const counterUnit = PTE.Config.UNIT_TYPES[nerfUnit].counteredBy;
+        unitStatBonus[nerfUnit] = -4;
+        unitStatBonus[counterUnit] = 6;
+        if (leastUnit !== counterUnit && leastUnit !== nerfUnit && avgRatio[leastUnit] <= 28) {
+          unitStatBonus[leastUnit] = 4;
+        }
+        const dominantPct = topDominantUnit ? Math.round(topRatio[topDominantUnit]) : Math.round(avgRatio[mostUnit]);
+        reasons.push(
+          '⚔️ 병종 메타 분석: ' + PTE.Config.UNIT_TYPES[nerfUnit].name + ' 편중(' +
+          (topDominantUnit ? '1위 ' + dominantPct + '%' : '평균 ' + dominantPct + '%') +
+          ') 감지 → ' + PTE.Config.UNIT_TYPES[counterUnit].name + ' 상향(+6%) · ' +
+          PTE.Config.UNIT_TYPES[nerfUnit].name + ' 조정(-4%)' +
+          (unitStatBonus[leastUnit] > 0 && leastUnit !== counterUnit ? ' · ' + PTE.Config.UNIT_TYPES[leastUnit].name + ' 지원(+4%)' : '')
+        );
+      } else {
+        // 균형 메타일 경우 비주류/로테이션 병종 소폭 상향으로 신선한 시즌 메타 유도
+        const boostUnit = (avgRatio[mostUnit] - avgRatio[leastUnit] >= 5)
+          ? leastUnit
+          : PTE.Config.UNIT_ORDER[nextSeasonNum % 3];
+        unitStatBonus[boostUnit] = 5;
+        reasons.push(
+          '⚔️ 병종 메타 순환: 3병종 균형 편성 → 시즌 특화로 ' +
+          PTE.Config.UNIT_TYPES[boostUnit].name + ' 능력치 +5% 상향'
+        );
+      }
+
+      // 2) 광물 채굴량 조절 (평균 광산 돌파 층수 기준)
+      if (avgMine < 80) {
+        miningPct = 8;
+        reasons.push('⛏️ 광산 성장 분석: 평균 도달 ' + Math.round(avgMine) + '층(성장 완만) → 모든 광물 채굴량 +8% 상향');
+      } else if (avgMine < 115) {
+        miningPct = 4;
+        reasons.push('⛏️ 광산 성장 분석: 평균 도달 ' + Math.round(avgMine) + '층 → 광물 채굴량 +4% 소폭 상향');
+      } else if (avgMine >= 140) {
+        miningPct = -4;
+        reasons.push('⛏️ 광산 성장 분석: 평균 도달 ' + Math.round(avgMine) + '층(초고속 돌파) → 광물 채굴량 -4% 속도 조절');
+      } else {
+        miningPct = 2;
+        reasons.push('⛏️ 광산 성장 분석: 평균 도달 ' + Math.round(avgMine) + '층(적정 페이스) → 광물 채굴량 +2% 유지');
+      }
+
+      // 3) 제작 결과물 확률 조절 (부가옵션 등장 확률 + 고레벨 가중치)
+      if (scoreGapRatio >= 2.2 || avgCraft < 600) {
+        craftSubOptShiftPct = 6;
+        craftHighLvBias = 5;
+        reasons.push(
+          '⚒️ 대장간 제작 분석: ' +
+          (scoreGapRatio >= 2.2 ? '상하위 점수 격차 ' + scoreGapRatio.toFixed(1) + '배' : '평균 제작 ' + Math.round(avgCraft) + '회') +
+          ' → 제작 부가옵션 확률 +6%p · 고레벨 등장 보정 +5% 상향'
+        );
+      } else if (avgCraft >= 2200 && scoreGapRatio < 1.5) {
+        craftSubOptShiftPct = -2;
+        craftHighLvBias = 0;
+        reasons.push('⚒️ 대장간 제작 분석: 평균 제작 ' + Math.round(avgCraft) + '회(제작 활성) → 부가옵션 확률 -2%p 미세 조정');
+      } else {
+        craftSubOptShiftPct = 3;
+        craftHighLvBias = 2;
+        reasons.push('⚒️ 대장간 제작 분석: 장비 파밍 재미 강화 → 부가옵션 확률 +3%p · 고레벨 보정 +2%');
+      }
+
+      // 4) 세금 & 연구 비용 조절 (중하위권 성장 지원)
+      if (scoreGapRatio >= 2.2 || avgResLv < 55) {
+        researchCostPct = -6;
+        taxPct = 4;
+        reasons.push('📚 경제/연구 분석: 후발 주자 추격 지원 → 연구 비용 -6% 할인 · 세금 +4%');
+      } else if (avgResLv >= 85) {
+        taxPct = -2;
+        weaponStatPct = 2;
+      }
+    } else {
+      const rotUnit = PTE.Config.UNIT_ORDER[nextSeasonNum % 3];
+      unitStatBonus[rotUnit] = 5;
+      miningPct = 4;
+      craftSubOptShiftPct = 3;
+      reasons.push('⚙️ 기본 주말 정비: ' + PTE.Config.UNIT_TYPES[rotUnit].name + ' +5% · 채굴량 +4% · 제작 부가옵션 +3%p');
     }
 
-    return {
-      seasonNumber: Math.max(1, Math.floor(seasonNumber || 1)),
+    const patchObj = {
+      seasonNumber: nextSeasonNum,
       miningPct: miningPct,
       taxPct: taxPct,
       weaponStatPct: weaponStatPct,
       researchCostPct: researchCostPct,
+      unitStatBonus: unitStatBonus,
+      craftSubOptShiftPct: craftSubOptShiftPct,
+      craftHighLvBias: craftHighLvBias,
+      analysisSummary: '',
+      analysisReasons: reasons,
       relocatedCapitals: true,
       appliedAtMs: typeof nowMs === 'number' ? nowMs : Date.now()
     };
+    patchObj.analysisSummary = formatSeasonBalancePatchSummary(patchObj);
+    return patchObj;
   }
 
   /**
-   * 주말 정비: 참여 영주들의 본성(스타트 위치)을 8개 본성 자리 중 무작위 재배치
-   * - 가능한 한 모든 영주가 직전 시즌과 다른 본성 자리로 이동하도록 셔플
+   * 4개 황실 성채 권역별 본성 짝(Pair) 정의
+   * - 같은 권역의 2개 본성은 동일한 황실 성채 1개를 두고 초반 라이벌 경쟁을 펼침
    */
-  function assignShuffledCapitals(lordsMap) {
-    const uids = Object.keys(lordsMap || {}).filter(function (uid) {
+  const CAPITAL_REGION_PAIRS = [
+    { grandId: 'grand_0', regionName: '남부 황실령', capIds: ['cap_0', 'cap_1'] },
+    { grandId: 'grand_1', regionName: '서부 황실령', capIds: ['cap_2', 'cap_3'] },
+    { grandId: 'grand_2', regionName: '북부 황실령', capIds: ['cap_4', 'cap_5'] },
+    { grandId: 'grand_3', regionName: '동부 황실령', capIds: ['cap_6', 'cap_7'] }
+  ];
+
+  /**
+   * 순위 기반 전략적 본성 매칭 그룹 생성:
+   * - 1등은 항상 2등과 같은 황실 성채 권역(라이벌 자리)에 배치
+   * - 빈 자리(8 - N)는 최하위 순위 플레이어부터 우선적으로 옆자리(라이벌 자리)를 비워 단독 황실령 배정
+   */
+  function buildRankedCapitalGroups(lordsMap, rankings) {
+    const activeUids = Object.keys(lordsMap || {}).filter(function (uid) {
       return !!(lordsMap[uid] && lordsMap[uid].capitalId);
     });
-    const slots = PTE.Config.CAPITAL_SLOTS.slice();
+    const orderedUids = [];
+    if (Array.isArray(rankings) && rankings.length > 0) {
+      rankings.forEach(function (r) {
+        const id = r && (r.lordId || (r.lord && r.lord.id));
+        if (id && activeUids.indexOf(id) !== -1 && orderedUids.indexOf(id) === -1) {
+          orderedUids.push(id);
+        }
+      });
+    }
+    activeUids.forEach(function (uid) {
+      if (orderedUids.indexOf(uid) === -1) orderedUids.push(uid);
+    });
+
+    const n = orderedUids.length;
+    const groups = []; // 각 원소: { kind: 'rival_top'|'rival_mid'|'solo_underdog', members: [uid, ...], ranks: [1, ...] }
+    if (n === 0) return { orderedUids: orderedUids, groups: groups };
+    if (n === 1) {
+      groups.push({ kind: 'solo_underdog', members: [orderedUids[0]], ranks: [1] });
+      return { orderedUids: orderedUids, groups: groups };
+    }
+
+    // 1등과 2등은 항상 같은 황실 성채 권역에 붙임
+    groups.push({ kind: 'rival_top', members: [orderedUids[0], orderedUids[1]], ranks: [1, 2] });
+
+    const rem = n - 2;
+    // 남은 3개 권역(6자리)에 rem명 배치:
+    // rem <= 3이면 남은 전원 단독 권역(옆자리 비움), rem > 3이면 상위 (rem-3)*2명만 짝짓고 최하위 (6-rem)명 단독 배정
+    const pairedCount = rem > 3 ? (rem - 3) * 2 : 0;
+    let idx = 2;
+    for (let p = 0; p < pairedCount; p += 2) {
+      if (idx + 1 < n) {
+        groups.push({
+          kind: 'rival_mid',
+          members: [orderedUids[idx], orderedUids[idx + 1]],
+          ranks: [idx + 1, idx + 2]
+        });
+        idx += 2;
+      }
+    }
+    while (idx < n) {
+      groups.push({
+        kind: 'solo_underdog',
+        members: [orderedUids[idx]],
+        ranks: [idx + 1]
+      });
+      idx += 1;
+    }
+
+    return { orderedUids: orderedUids, groups: groups };
+  }
+
+  function buildSeatingPreviewFromRankings(lordsMap, rankings) {
+    const plan = buildRankedCapitalGroups(lordsMap, rankings);
+    const items = plan.groups.map(function (g) {
+      const names = g.members.map(function (uid, i) {
+        const l = lordsMap[uid];
+        const label = l ? ('[' + (l.kingdomName || '') + '] ' + (l.name || '영주')) : uid;
+        return g.ranks[i] + '위 ' + label;
+      });
+      return {
+        kind: g.kind,
+        ranks: g.ranks,
+        labels: names,
+        isSolo: g.members.length === 1
+      };
+    });
+    return items;
+  }
+
+  /**
+   * 주말 정비: 순위 기반 전략적 본성 재배치
+   * - 1등과 2등은 항상 같은 황실 성채 권역(라이벌 짝)으로 배치
+   * - 하위 순위 플레이어는 옆자리(라이벌 자리)를 비워 단독 권역 배려
+   * - 4개 권역(남/서/북/동) 방위 및 좌/우 슬롯은 직전 시즌 본성과 최대한 겹치지 않게 무작위 셔플
+   */
+  function assignShuffledCapitals(lordsMap, rankings) {
+    const plan = buildRankedCapitalGroups(lordsMap, rankings);
+    const groups = plan.groups;
     const assignment = {};
-    if (uids.length === 0) return assignment;
+    if (groups.length === 0) return assignment;
 
     function shuffleCopy(arr) {
       const a = arr.slice();
@@ -924,28 +1146,39 @@
       return a;
     }
 
-    let bestSlots = slots;
+    let bestMapping = null;
     let bestSameCount = Infinity;
 
-    for (let tries = 0; tries < 20; tries++) {
-      const cand = shuffleCopy(slots);
+    for (let tries = 0; tries < 30; tries++) {
+      const shuffledRegions = shuffleCopy(CAPITAL_REGION_PAIRS);
+      const candMap = {};
       let sameCount = 0;
-      for (let i = 0; i < uids.length; i++) {
-        if (cand[i] && lordsMap[uids[i]].capitalId === cand[i].capitalId) {
-          sameCount++;
+
+      for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+        const grp = groups[gIdx];
+        const region = shuffledRegions[gIdx];
+        if (!region) continue;
+        const slotIds = shuffleCopy(region.capIds);
+
+        for (let mIdx = 0; mIdx < grp.members.length; mIdx++) {
+          const uid = grp.members[mIdx];
+          const chosenCapId = slotIds[mIdx];
+          const slotObj = PTE.State.getCapitalSlotById(chosenCapId);
+          candMap[uid] = slotObj;
+          if (lordsMap[uid] && lordsMap[uid].capitalId === chosenCapId) {
+            sameCount++;
+          }
         }
       }
+
       if (sameCount < bestSameCount) {
         bestSameCount = sameCount;
-        bestSlots = cand;
+        bestMapping = candMap;
         if (sameCount === 0) break;
       }
     }
 
-    for (let i = 0; i < uids.length; i++) {
-      assignment[uids[i]] = bestSlots[i] || slots[i % slots.length];
-    }
-    return assignment;
+    return bestMapping || assignment;
   }
 
   function getResearchCost(state, researchId, currentLevel) {
@@ -1154,9 +1387,10 @@
     return out;
   }
 
-  function rollSubOptionCount(stageNum, masteryLv) {
+  function rollSubOptionCount(stageNum, masteryLv, seasonPatch) {
     const base = PTE.Config.FORGE_STAGES[stageNum].subOptProbs;
     const m = masteryLv || 0;
+    const patchShift = (seasonPatch && Number(seasonPatch.craftSubOptShiftPct)) ? (Number(seasonPatch.craftSubOptShiftPct) / 100) : 0;
     let p0 = base[0];
     let p1 = base[1];
     let p2 = base[2];
@@ -1173,14 +1407,40 @@
       }
     }
 
+    // 주말 자동 밸런스 패치: 제작 부가옵션 등장 확률 보정
+    if (patchShift !== 0 && stageNum >= 2) {
+      if (patchShift > 0) {
+        const from0 = Math.min(p0, patchShift);
+        p0 -= from0;
+        if (stageNum >= 4) {
+          const extraTo2 = Math.min(p1, patchShift * 0.6);
+          p1 = p1 + from0 * 0.4 - extraTo2;
+          p2 += from0 * 0.6 + extraTo2;
+        } else {
+          p1 += from0;
+        }
+      } else {
+        const reduce = Math.abs(patchShift);
+        if (stageNum >= 4) {
+          const from2 = Math.min(p2, reduce);
+          p2 -= from2;
+          p1 += from2;
+        } else {
+          const from1 = Math.min(p1, reduce);
+          p1 -= from1;
+          p0 += from1;
+        }
+      }
+    }
+
     const r = Math.random();
     if (r < p0) return 0;
     if (r < p0 + p1) return 1;
     return 2;
   }
 
-  function rollSubOptions(stageNum, level, masteryLv) {
-    const count = rollSubOptionCount(stageNum, masteryLv);
+  function rollSubOptions(stageNum, level, masteryLv, seasonPatch) {
+    const count = rollSubOptionCount(stageNum, masteryLv, seasonPatch);
     if (count === 0) return [];
     const pool = PTE.Config.SUB_OPTION_KEYS.slice();
     const chosen = [];
@@ -1200,20 +1460,22 @@
     return chosen;
   }
 
-  function generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLevel, masteryLv) {
+  function generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLevel, masteryLv, seasonPatch) {
     const st = PTE.Config.FORGE_STAGES[stageNum];
     const mLv = masteryLv || 0;
     const effMin = Math.min(st.maxLv, st.minLv + mLv * 2);
-    // 장인술 레벨에 따라 고레벨 구간 등장 확률 상향 보정
+    // 장인술 레벨 + 시즌 밸런스 패치에 따라 고레벨 구간 등장 확률 보정
     let u = Math.random();
-    if (mLv > 0) {
-      u = Math.pow(u, Math.max(0.55, 1 - mLv * 0.08));
+    const highBiasPct = (seasonPatch && Number(seasonPatch.craftHighLvBias)) || 0;
+    const exp = clamp(1 - mLv * 0.08 - highBiasPct * 0.015, 0.48, 1.15);
+    if (exp !== 1) {
+      u = Math.pow(u, exp);
     }
     const baseLv = Math.floor(effMin + u * (st.maxLv - effMin + 1));
     const level = Math.min(st.maxLv, baseLv) + (bonusLevel || 0);
     const isMasterwork = level > 100;
     const mainStats = computeItemMainStats(mineralId, unitId, slotId, level);
-    const subOptions = rollSubOptions(stageNum, level, mLv);
+    const subOptions = rollSubOptions(stageNum, level, mLv, seasonPatch);
     const slotCfg = PTE.Config.EQUIP_SLOTS.find(function (s) { return s.id === slotId; });
     const unitCfg = PTE.Config.UNIT_TYPES[unitId];
     const mineralCfg = PTE.Config.MINERALS[mineralId];
@@ -1319,9 +1581,11 @@
     const counterAttackPct = infShieldLv > 0 ? 15 + (infShieldLv - 1) * 5 : 0; // 15% ~ 35%
     const firstChargeBonusPct = cavArmorLv * 6; // 6% ~ 30%
 
-    const finalAtk = Math.round(flatAtk * (1 + subs.atkPct / 100));
-    const finalHp = Math.round(flatHp * (1 + subs.hpPct / 100));
-    const finalDef = Math.round(flatDef);
+    const unitMetaPct = (seasonPatch && seasonPatch.unitStatBonus && Number(seasonPatch.unitStatBonus[unitId])) || 0;
+    const unitMetaMult = Math.max(0.5, 1 + unitMetaPct / 100);
+    const finalAtk = Math.max(1, Math.round(flatAtk * (1 + subs.atkPct / 100) * unitMetaMult));
+    const finalHp = Math.max(5, Math.round(flatHp * (1 + subs.hpPct / 100) * unitMetaMult));
+    const finalDef = Math.max(1, Math.round(flatDef * unitMetaMult));
     const finalAtkSpeed = +(base.baseSpd * (1 + atkSpeedPct / 100)).toFixed(2);
     const refAtk = Math.max(finalAtk, 22);
     const rawDefRedPct = +((finalDef / (finalDef + refAtk * PTE.Config.COMBAT_RULES.defAtkFactor)) * 100).toFixed(1);
@@ -2026,7 +2290,8 @@
     lord.stats.itemsCrafted += 1;
     const bonusLv = getCraftLevelBonus(lord);
     const masteryLv = (lord.research && lord.research.forgeMastery) || 0;
-    const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv);
+    const seasonPatch = getSeasonBalancePatch(state);
+    const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv, seasonPatch);
 
     if (!Array.isArray(lord.inventory)) lord.inventory = [];
     const autoCfg = getAutoSalvageSettings(state);
@@ -2094,6 +2359,7 @@
     const autoCfg = getAutoSalvageSettings(state);
     const bonusLv = getCraftLevelBonus(lord);
     const masteryLv = (lord.research && lord.research.forgeMastery) || 0;
+    const seasonPatch = getSeasonBalancePatch(state);
     const refundRate = getSalvageRefundRate(lord);
     if (!Array.isArray(lord.inventory)) lord.inventory = [];
 
@@ -2105,7 +2371,7 @@
     for (let i = 0; i < count; i++) {
       lord.ores[mineralId] -= oreCost;
       lord.stats.itemsCrafted += 1;
-      const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv);
+      const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv, seasonPatch);
       const evalInfo = evaluateItemAgainstEquipped(lord, item, autoCfg);
 
       if (evalInfo.shouldAutoSalvage) {
@@ -3216,6 +3482,10 @@
       }
     });
 
+    // 주말 자동 분석: 다음 시즌 밸런스 패치 & 순위 기반 본성 재배치 매칭 미리 생성
+    const nextSeasonPatchPreview = generateSeasonBalancePatch(state.season.number + 1, nowMs, state, snapshotRankings);
+    const nextSeasonSeatingPreview = buildSeatingPreviewFromRankings(state.lords, snapshotRankings);
+
     const champ = titles.champion;
     const record = {
       seasonNumber: state.season.number,
@@ -3226,7 +3496,9 @@
       championKingdom: champ ? champ.kingdomName : '',
       rankings: snapshotRankings,
       titles: titles,
-      earnedByLord: earnedByLord
+      earnedByLord: earnedByLord,
+      nextSeasonPatch: nextSeasonPatchPreview,
+      nextSeasonSeatingPreview: nextSeasonSeatingPreview
     };
 
     if (!Array.isArray(state.hallOfFame)) state.hallOfFame = [];
@@ -3336,12 +3608,14 @@
 
     // 주말 정비 자동 처리:
     // 1) 전시즌 정산 & 5대 칭호 계승
-    // 2) 시즌 미세 밸런스 패치 자동 생성 (채굴량 · 세금 · 무기 스탯 · 연구 비용)
-    // 3) 스타트 본성 위치 자동 셔플 재배치
+    // 2) 전 시즌 데이터 분석 기반 밸런스 패치 확정 적용 (병종 · 광물 · 제작확률 · 세금 · 연구)
+    // 3) 순위 기반 본성 재배치 (1·2위 라이벌 매칭 + 하위 순위 옆자리 비움)
     const newLords = {};
     const newCastles = PTE.State.createInitialCastles(initialElapsed);
-    const nextBalancePatch = generateSeasonBalancePatch(nextNum, nowMs);
-    const capitalAssignments = assignShuffledCapitals(state.lords);
+    const nextBalancePatch = record.nextSeasonPatch
+      ? Object.assign({}, PTE.State.normalizeBalancePatch(record.nextSeasonPatch), { seasonNumber: nextNum, appliedAtMs: nowMs })
+      : generateSeasonBalancePatch(nextNum, nowMs, state, record.rankings);
+    const capitalAssignments = assignShuffledCapitals(state.lords, record.rankings);
 
     Object.keys(state.lords || {}).forEach(function (uid) {
       const oldLord = state.lords[uid];
@@ -3467,8 +3741,10 @@
 
     const newLords = {};
     const newCastles = PTE.State.createInitialCastles(0);
-    const nextBalancePatch = generateSeasonBalancePatch(nextNum, nowMs);
-    const capitalAssignments = assignShuffledCapitals(state.lords);
+    const nextBalancePatch = record.nextSeasonPatch
+      ? Object.assign({}, PTE.State.normalizeBalancePatch(record.nextSeasonPatch), { seasonNumber: nextNum, appliedAtMs: nowMs })
+      : generateSeasonBalancePatch(nextNum, nowMs, state, record.rankings);
+    const capitalAssignments = assignShuffledCapitals(state.lords, record.rankings);
 
     Object.keys(state.lords || {}).forEach(function (uid) {
       const oldLord = state.lords[uid];
@@ -4151,6 +4427,9 @@
     getSeasonBalancePatch: getSeasonBalancePatch,
     formatSeasonBalancePatchSummary: formatSeasonBalancePatchSummary,
     generateSeasonBalancePatch: generateSeasonBalancePatch,
+    buildRankedCapitalGroups: buildRankedCapitalGroups,
+    buildSeatingPreviewFromRankings: buildSeatingPreviewFromRankings,
+    assignShuffledCapitals: assignShuffledCapitals,
     getResearchCost: getResearchCost,
     getLordDailyChargeGrant: getLordDailyChargeGrant,
     getLordMaxStoredCharges: getLordMaxStoredCharges,

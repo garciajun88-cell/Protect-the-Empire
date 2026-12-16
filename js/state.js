@@ -443,12 +443,29 @@
 
   function normalizeBalancePatch(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
+    const rawUnit = src.unitStatBonus && typeof src.unitStatBonus === 'object' ? src.unitStatBonus : {};
+    function clampUnitBonus(v) {
+      return typeof v === 'number' && !isNaN(v) ? Math.max(-10, Math.min(15, Math.round(v))) : 0;
+    }
     return {
       seasonNumber: typeof src.seasonNumber === 'number' && !isNaN(src.seasonNumber) ? Math.max(1, Math.floor(src.seasonNumber)) : 1,
       miningPct: typeof src.miningPct === 'number' && !isNaN(src.miningPct) ? Math.max(-15, Math.min(25, Math.round(src.miningPct))) : 0,
       taxPct: typeof src.taxPct === 'number' && !isNaN(src.taxPct) ? Math.max(-15, Math.min(25, Math.round(src.taxPct))) : 0,
       weaponStatPct: typeof src.weaponStatPct === 'number' && !isNaN(src.weaponStatPct) ? Math.max(-15, Math.min(25, Math.round(src.weaponStatPct))) : 0,
       researchCostPct: typeof src.researchCostPct === 'number' && !isNaN(src.researchCostPct) ? Math.max(-25, Math.min(15, Math.round(src.researchCostPct))) : 0,
+      unitStatBonus: {
+        infantry: clampUnitBonus(rawUnit.infantry),
+        cavalry: clampUnitBonus(rawUnit.cavalry),
+        archer: clampUnitBonus(rawUnit.archer)
+      },
+      craftSubOptShiftPct: typeof src.craftSubOptShiftPct === 'number' && !isNaN(src.craftSubOptShiftPct)
+        ? Math.max(-8, Math.min(12, Math.round(src.craftSubOptShiftPct)))
+        : 0,
+      craftHighLvBias: typeof src.craftHighLvBias === 'number' && !isNaN(src.craftHighLvBias)
+        ? Math.max(-8, Math.min(12, Math.round(src.craftHighLvBias)))
+        : 0,
+      analysisSummary: typeof src.analysisSummary === 'string' ? src.analysisSummary : '',
+      analysisReasons: Array.isArray(src.analysisReasons) ? src.analysisReasons.slice(0, 6).map(String) : [],
       relocatedCapitals: !!src.relocatedCapitals,
       appliedAtMs: typeof src.appliedAtMs === 'number' ? src.appliedAtMs : null
     };

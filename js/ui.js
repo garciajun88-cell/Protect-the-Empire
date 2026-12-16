@@ -731,7 +731,12 @@
         ? (playerIsChamp ? '👑 ' : '') + '영주 ' + player.name + ' · '
         : (state.isSpectator ? '👁️ 관전자 · ' : '');
       const patch = PTE.Engine.getSeasonBalancePatch(state);
-      const hasPatch = !!(patch && (patch.miningPct || patch.taxPct || patch.weaponStatPct || patch.researchCostPct));
+      const ub = (patch && patch.unitStatBonus) || {};
+      const hasPatch = !!(patch && (
+        patch.miningPct || patch.taxPct || patch.weaponStatPct || patch.researchCostPct ||
+        patch.craftSubOptShiftPct || patch.craftHighLvBias ||
+        ub.infantry || ub.cavalry || ub.archer
+      ));
       seasonInfo.textContent =
         lordPrefix + kstNowStr + ' · 참여 ' + occupiedCount + '/' + PTE.Config.MAX_PLAYERS + '명' +
         (isOffseason ? ' · 토/일 자동 정비' : ' · 다음 08:00 충전 ' + fmtTime(next08Sec)) +
@@ -881,6 +886,12 @@
       ? '🌅 제1시즌 정식 개막 대기 중 (주말 정비기간 · 월요일 08:00 KST 개막)'
       : '🔧 제' + state.season.number + '시즌 종료 · 주말 자동 정비기간 (금 23:00 ~ 월 08:00 KST)';
     const nextSeasonLabel = isSeasonOnePreLaunch ? '제1시즌' : '제' + (state.season.number + 1) + '시즌';
+    const previewPatch = state.season.pendingSettlement && state.season.pendingSettlement.nextSeasonPatch
+      ? state.season.pendingSettlement.nextSeasonPatch
+      : null;
+    const previewPatchLine = previewPatch
+      ? '🔧 <b>' + nextSeasonLabel + ' 자동 밸런스 패치 예고</b>: ' + escapeHtml(PTE.Engine.formatSeasonBalancePatchSummary(previewPatch))
+      : '⚙️ 자동 정비 항목: 전시즌 분석 밸런스 패치 · 1·2위 라이벌 매칭 & 하위 순위 단독 권역 재배치';
 
     banner.innerHTML =
       '<div>' +
@@ -889,7 +900,7 @@
         '</div>' +
         '<div class="text-sub" style="font-size:12.5px;margin-top:2px;">' +
           nextSeasonLabel + ' 자동 개막까지 <b class="text-gold">' + fmtTime(offRem) + '</b> · ' + titleStatusText +
-          '<br/><span style="font-size:11.5px;color:#9bb8d3;">⚙️ 자동 정비 항목: 전시즌 정산 · 채굴/세금/무기/연구 소폭 밸런스 조정 · 스타트 본성 위치 랜덤 재배치</span>' +
+          '<br/><span style="font-size:11.5px;color:#9bb8d3;">' + previewPatchLine + '</span>' +
         '</div>' +
       '</div>' +
       '<div class="offseason-actions">' +
@@ -897,7 +908,7 @@
           ? '<button type="button" class="btn btn-gold btn-sm" data-ui-action="open-preselect-title">🎖️ ' + (preBuff ? '사전 칭호 변경' : '다음 시즌 칭호 미리 선택') + '</button>'
           : '') +
         (state.season.pendingSettlement
-          ? '<button type="button" class="btn btn-sm" data-ui-action="reopen-settlement">🏆 정산 결과 보기</button>'
+          ? '<button type="button" class="btn btn-sm" data-ui-action="reopen-settlement">🏆 정산 · 다음 시즌 칭호 현황</button>'
           : '') +
         '<button type="button" class="btn btn-sm" data-nav-jump="hof">🏛️ 명예의 전당</button>' +
       '</div>';
@@ -3370,6 +3381,77 @@
 
     const offRem = PTE.Engine.getOffseasonRemainingSeconds(state);
     const topScore = rec.rankings && rec.rankings[0] ? rec.rankings[0].totalScore : 0;
+    const nextNum = rec.seasonNumber + 1;
+
+    // 1) 영주별 다음 시즌 칭호 현황표 구성
+    let nextTitlesRowsHtml = '';
+    (rec.rankings || []).forEach(function (r) {
+      const earned = (rec.earnedByLord && rec.earnedByLord[r.lordId]) ? rec.earnedByLord[r.lordId] : [];
+      const liveLord = state.lords ? state.lords[r.lordId] : null;
+      const preId = liveLord ? liveLord.preselectedTitleBuffId : null;
+      const preCfg = preId ? PTE.Config.TITLE_BUFF_OPTIONS[preId] : null;
+      const earnedText = earned.length > 0
+        ? earned.map(function (tId) {
+            const tc = PTE.Config.SEASON_TITLES[tId];
+            return tc ? (tc.icon + ' ' + tc.name) : tId;
+          }).join(', ')
+        : '<span class="text-muted">없음</span>';
+      let appliedText = '<span class="text-muted">-</span>';
+      if (earned.length >= 2) {
+        appliedText = preCfg
+          ? '<b class="text-emerald">' + preCfg.icon + ' ' + preCfg.name + '</b> <small class="text-sub">(사전 선택 완료)</small>'
+          : '<b class="text-gold">다관왕 선택 대기 중</b>';
+      } else if (earned.length === 1) {
+        const singleCfg = PTE.Config.TITLE_BUFF_OPTIONS[earned[0]];
+        appliedText = singleCfg
+          ? '<b class="text-gold">' + singleCfg.icon + ' ' + singleCfg.name + '</b> <small class="text-sub">(' + singleCfg.effectLabel.replace(' (+황금 꾸미기)', '') + ')</small>'
+          : earned[0];
+      }
+      const isMeRow = r.lordId === myUid;
+      nextTitlesRowsHtml +=
+        '<tr class="' + (isMeRow ? 'is-player' : '') + '">' +
+          '<td><b>' + r.rank + '위</b></td>' +
+          '<td><span class="lord-dot" style="background:' + (r.color || '#ccc') + '"></span>' + escapeHtml(r.lordName || '') +
+            (r.kingdomName ? ' <small class="text-sub">[' + escapeHtml(r.kingdomName) + ']</small>' : '') + '</td>' +
+          '<td>' + earnedText + '</td>' +
+          '<td>' + appliedText + '</td>' +
+        '</tr>';
+    });
+
+    // 2) 전 시즌 분석 기반 다음 시즌 자동 밸런스 패치 예고 박스
+    const nextPatch = rec.nextSeasonPatch
+      ? PTE.State.normalizeBalancePatch(rec.nextSeasonPatch)
+      : PTE.Engine.generateSeasonBalancePatch(nextNum, Date.now(), state, rec.rankings);
+    const patchReasonsHtml = (nextPatch.analysisReasons || []).length > 0
+      ? '<ul style="margin:6px 0 0 16px;padding:0;font-size:12px;color:var(--text-sub);line-height:1.55;">' +
+          nextPatch.analysisReasons.map(function (rs) { return '<li>' + escapeHtml(rs) + '</li>'; }).join('') +
+        '</ul>'
+      : '';
+
+    // 3) 다음 시즌 순위 기반 본성 재배치 매칭 예고 박스
+    const seatingList = Array.isArray(rec.nextSeasonSeatingPreview) && rec.nextSeasonSeatingPreview.length > 0
+      ? rec.nextSeasonSeatingPreview
+      : PTE.Engine.buildSeatingPreviewFromRankings(state.lords || {}, rec.rankings || []);
+    let seatingHtml = '';
+    if (seatingList.length > 0) {
+      seatingHtml =
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px;margin-top:6px;">' +
+          seatingList.map(function (g) {
+            const badge = g.kind === 'rival_top'
+              ? '<span class="badge badge-crimson">🔥 1·2위 라이벌 격돌</span>'
+              : (g.isSolo
+                ? '<span class="badge badge-emerald">🌱 하위 배려 (옆자리 비움)</span>'
+                : '<span class="badge badge-gold">⚔️ 권역 라이벌</span>');
+            return (
+              '<div class="info-box" style="padding:8px 10px;font-size:12px;">' +
+                '<div style="margin-bottom:4px;">' + badge + '</div>' +
+                '<div>' + g.labels.map(escapeHtml).join(' <b class="text-crimson">vs</b> ') +
+                (g.isSolo ? ' <span class="text-muted">· (옆자리 빈 본성)</span>' : '') + '</div>' +
+              '</div>'
+            );
+          }).join('') +
+        '</div>';
+    }
 
     if (bodyEl) {
       bodyEl.innerHTML =
@@ -3380,14 +3462,25 @@
         '</div>' +
         '<h4 style="margin:0 0 6px;color:var(--gold);font-family:var(--font-display);">🎖️ 시즌 칭호 수상자 5종</h4>' +
         renderTitleAwardsGrid(rec.titles) +
+        '<h4 style="margin:12px 0 6px;color:var(--gold);font-family:var(--font-display);">👑 제' + nextNum + '시즌 영주별 칭호 적용 현황</h4>' +
+        '<div class="table-scroll-wrap">' +
+          '<table class="ranking-table">' +
+            '<thead><tr><th>순위</th><th>영주</th><th>획득 칭호</th><th>다음 시즌 적용 버프</th></tr></thead>' +
+            '<tbody>' + (nextTitlesRowsHtml || '<tr><td colspan="4" style="text-align:center;">참여 영주 없음</td></tr>') + '</tbody>' +
+          '</table>' +
+        '</div>' +
+        '<h4 style="margin:12px 0 6px;color:var(--gold);font-family:var(--font-display);">🔧 전 시즌 자동 분석 · 제' + nextNum + '시즌 밸런스 패치 예고</h4>' +
+        '<div class="info-box" style="font-size:12.5px;">' +
+          '<div style="color:var(--emerald);font-weight:700;">' + escapeHtml(PTE.Engine.formatSeasonBalancePatchSummary(nextPatch)) + '</div>' +
+          patchReasonsHtml +
+        '</div>' +
+        '<h4 style="margin:12px 0 4px;color:var(--gold);font-family:var(--font-display);">🗺️ 제' + nextNum + '시즌 본성 재배치 예고 (방위는 월 08:00 랜덤 셔플)</h4>' +
+        seatingHtml +
         '<h4 style="margin:12px 0 6px;color:var(--gold);font-family:var(--font-display);">📊 참여 영주 최종 순위표 (명예의 전당 영구 등재)</h4>' +
         renderRankingsTableHtml(rec.rankings, myUid) +
-        '<div class="score-guide-note">' +
-          '📊 <b>통합 점수 산정 기준</b>: 영토 패권(소형 10점/시 · 대형 30점/시 · 결전의 날 2배) + 광산 돌파 보조 점수(구리 5 ~ 오리하르콘 60점/층 · 160층 만점 4,300점)' +
-        '</div>' +
         '<div class="info-box" style="margin-top:12px;font-size:12px;color:var(--text-sub);">' +
-          '🔧 <b>주말 자동 정비기간 안내</b>: 금요일 23:00 ~ 월요일 08:00 KST(토·일) 동안 자원·점수·전투가 중단되며, <b>월요일 08:00</b>(남은 시간 ' + fmtTime(offRem) + ')에 자동으로 제' + (rec.seasonNumber + 1) + '시즌이 개막합니다.<br/>' +
-          '• 주말 정비 시 <b>전시즌 정산 · 채굴/세금/무기/연구 소폭 밸런스 조정 · 스타트 본성 위치 랜덤 재배치</b>가 자동 진행되며, 영토·광산·재화·건물·장비·병력은 초기화되고 <b>나라/영주 이름·명예의 전당·직전 시즌 칭호</b>는 이월됩니다.' +
+          '🔧 <b>주말 자동 정비기간 안내</b>: 금요일 23:00 ~ 월요일 08:00 KST(토·일) 동안 자원·점수·전투가 중단되며, <b>월요일 08:00</b>(남은 시간 ' + fmtTime(offRem) + ')에 자동으로 제' + nextNum + '시즌이 개막합니다.<br/>' +
+          '• 영토·광산·재화·건물·장비·병력은 초기화되고 <b>나라/영주 이름·명예의 전당·직전 시즌 칭호</b>는 이월됩니다. (1·2위 라이벌 매칭 · 하위 순위 단독 권역 배려)' +
         '</div>';
     }
 
