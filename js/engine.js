@@ -1207,26 +1207,59 @@
     return (1 + (researchPct + titlePct) / 100) * seasonMult;
   }
 
+  function getLordRelicBonuses(lord) {
+    const out = {
+      regenPct: 0,
+      expeditionTimeReductionPct: 0,
+      siegeAtkPct: 0,
+      plunderGoldBonusPct: 0,
+      defenseHpPct: 0,
+      defenseRecoveryBonusPct: 0,
+      craftSubOptShiftPct: 0,
+      craftMinLvBonus: 0,
+      refineSuccessBonusPct: 0,
+      counterBonusPct: 0,
+      critRatePct: 0,
+      miningBonusPct: 0,
+      marchSupplyBonusPct: 0
+    };
+    if (!lord || !lord.relics || !Array.isArray(lord.relics.equipped)) return out;
+    const items = PTE.Config.RELICS_CONFIG ? PTE.Config.RELICS_CONFIG.items : {};
+    lord.relics.equipped.forEach(function (rId) {
+      const cfg = items[rId];
+      if (!cfg || !cfg.effects) return;
+      Object.keys(cfg.effects).forEach(function (k) {
+        if (typeof out[k] === 'number') {
+          out[k] += Number(cfg.effects[k]) || 0;
+        }
+      });
+    });
+    return out;
+  }
+
   function getMiningMultiplier(lord, state) {
     const lv = lord.research.miningYield || 0;
     const researchPct = lv * PTE.Config.RESEARCH_CONFIG.miningYield.bonusPerLevel;
     const buff = getLordActiveTitleBuff(lord);
     const titlePct = buff ? (buff.miningBonusPct || 0) : 0;
+    const relicPct = getLordRelicBonuses(lord).miningBonusPct || 0;
     const patch = getSeasonBalancePatch(state);
     const seasonMult = 1 + (patch.miningPct || 0) / 100;
-    return (1 + (researchPct + titlePct) / 100) * seasonMult;
+    return (1 + (researchPct + titlePct + relicPct) / 100) * seasonMult;
   }
 
   function getDefenseRecoveryMultiplier(lord) {
     const resPct = (lord.research.garrisonRecovery || 0) * PTE.Config.RESEARCH_CONFIG.garrisonRecovery.bonusPerLevel;
     const buff = getLordActiveTitleBuff(lord);
     const titlePct = buff ? (buff.defenseRecoveryBonusPct || 0) : 0;
-    return 1 + (resPct + titlePct) / 100;
+    const relicPct = getLordRelicBonuses(lord).defenseRecoveryBonusPct || 0;
+    return 1 + (resPct + titlePct + relicPct) / 100;
   }
 
   function getLordCounterBonus(lord) {
     const lv = (lord && lord.research && lord.research.counterTactics) || 0;
-    return PTE.Config.COMBAT_RULES.counterBonus + lv * 0.03; // 0.30 -> 최대 0.45
+    const relicPct = getLordRelicBonuses(lord).counterBonusPct || 0;
+    return PTE.Config.COMBAT_RULES.counterBonus + lv * 0.03 + relicPct / 100; // 0.30 -> 최대 0.45 (+유물)
   }
 
   function getSalvageRefundRate(lord) {
@@ -1395,10 +1428,34 @@
     return out;
   }
 
-  function rollSubOptionCount(stageNum, masteryLv, seasonPatch) {
+  function applySiegeCombatModifiers(statsMap, mods) {
+    if (!statsMap || !mods) return statsMap;
+    const atkPct = Number(mods.atkPct) || 0;
+    const hpPct = Number(mods.hpPct) || 0;
+    const defPct = Number(mods.defPct) || 0;
+    if (atkPct === 0 && hpPct === 0 && defPct === 0) return statsMap;
+    const atkMult = Math.max(0.5, 1 + atkPct / 100);
+    const hpMult = Math.max(0.5, 1 + hpPct / 100);
+    const defMult = Math.max(0.5, 1 + defPct / 100);
+    const out = {};
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const s = Object.assign({}, statsMap[u]);
+      s.atk = Math.max(1, Math.round(s.atk * atkMult));
+      s.hp = Math.max(5, Math.round(s.hp * hpMult));
+      s.def = Math.max(1, Math.round(s.def * defMult));
+      const refAtk = Math.max(s.atk, 22);
+      const defCapFrac = (s.defReductionCap || PTE.Config.COMBAT_RULES.caps.defReduction) / 100;
+      s.estDefReductionPct = +(computeDefenseReduction(s.def, refAtk, defCapFrac) * 100).toFixed(1);
+      s.unitPower = computeUnitPowerFromStats(s);
+      out[u] = s;
+    });
+    return out;
+  }
+
+  function rollSubOptionCount(stageNum, masteryLv, seasonPatch, extraShiftPct) {
     const base = PTE.Config.FORGE_STAGES[stageNum].subOptProbs;
     const m = masteryLv || 0;
-    const patchShift = (seasonPatch && Number(seasonPatch.craftSubOptShiftPct)) ? (Number(seasonPatch.craftSubOptShiftPct) / 100) : 0;
+    const patchShift = (((seasonPatch && Number(seasonPatch.craftSubOptShiftPct)) || 0) + (Number(extraShiftPct) || 0)) / 100;
     let p0 = base[0];
     let p1 = base[1];
     let p2 = base[2];
@@ -1447,8 +1504,8 @@
     return 2;
   }
 
-  function rollSubOptions(stageNum, level, masteryLv, seasonPatch) {
-    const count = rollSubOptionCount(stageNum, masteryLv, seasonPatch);
+  function rollSubOptions(stageNum, level, masteryLv, seasonPatch, extraShiftPct) {
+    const count = rollSubOptionCount(stageNum, masteryLv, seasonPatch, extraShiftPct);
     if (count === 0) return [];
     const pool = PTE.Config.SUB_OPTION_KEYS.slice();
     const chosen = [];
@@ -1468,10 +1525,12 @@
     return chosen;
   }
 
-  function generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLevel, masteryLv, seasonPatch) {
+  function generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLevel, masteryLv, seasonPatch, relicCraftBonus) {
     const st = PTE.Config.FORGE_STAGES[stageNum];
     const mLv = masteryLv || 0;
-    const effMin = Math.min(st.maxLv, st.minLv + mLv * 2);
+    const rMinLv = (relicCraftBonus && Number(relicCraftBonus.craftMinLvBonus)) || 0;
+    const rShiftPct = (relicCraftBonus && Number(relicCraftBonus.craftSubOptShiftPct)) || 0;
+    const effMin = Math.min(st.maxLv, st.minLv + mLv * 2 + rMinLv);
     // 장인술 레벨 + 시즌 밸런스 패치에 따라 고레벨 구간 등장 확률 보정
     let u = Math.random();
     const highBiasPct = (seasonPatch && Number(seasonPatch.craftHighLvBias)) || 0;
@@ -1483,7 +1542,7 @@
     const level = Math.min(st.maxLv, baseLv) + (bonusLevel || 0);
     const isMasterwork = level > 100;
     const mainStats = computeItemMainStats(mineralId, unitId, slotId, level);
-    const subOptions = rollSubOptions(stageNum, level, mLv, seasonPatch);
+    const subOptions = rollSubOptions(stageNum, level, mLv, seasonPatch, rShiftPct);
     const slotCfg = PTE.Config.EQUIP_SLOTS.find(function (s) { return s.id === slotId; });
     const unitCfg = PTE.Config.UNIT_TYPES[unitId];
     const mineralCfg = PTE.Config.MINERALS[mineralId];
@@ -1542,14 +1601,15 @@
     let atkSpeedPct = arcRapidLv * 4; // 궁병 속사 숙련 +4%/Lv
     let rawBlock = infShieldLv * 1.5; // 보병 방패 숙련 +1.5%p/Lv
 
+    const relicBonuses = getLordRelicBonuses(lord);
     const subs = {
-      critRate: 0,
+      critRate: relicBonuses.critRatePct || 0,
       critDamage: 0,
       doubleAttack: arcRapidLv * 1, // 궁병 속사 숙련 더블공격 +1%p/Lv (상한 40% 유지)
       evasion: 0,
       atkPct: 0,
       hpPct: 0,
-      regenPct: 0,
+      regenPct: relicBonuses.regenPct || 0,
       lifestealPct: 0
     };
 
@@ -2299,7 +2359,8 @@
     const bonusLv = getCraftLevelBonus(lord);
     const masteryLv = (lord.research && lord.research.forgeMastery) || 0;
     const seasonPatch = getSeasonBalancePatch(state);
-    const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv, seasonPatch);
+    const relicBonus = getLordRelicBonuses(lord);
+    const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv, seasonPatch, relicBonus);
 
     if (!Array.isArray(lord.inventory)) lord.inventory = [];
     const autoCfg = getAutoSalvageSettings(state);
@@ -2368,6 +2429,7 @@
     const bonusLv = getCraftLevelBonus(lord);
     const masteryLv = (lord.research && lord.research.forgeMastery) || 0;
     const seasonPatch = getSeasonBalancePatch(state);
+    const relicBonus = getLordRelicBonuses(lord);
     const refundRate = getSalvageRefundRate(lord);
     if (!Array.isArray(lord.inventory)) lord.inventory = [];
 
@@ -2379,7 +2441,7 @@
     for (let i = 0; i < count; i++) {
       lord.ores[mineralId] -= oreCost;
       lord.stats.itemsCrafted += 1;
-      const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv, seasonPatch);
+      const item = generateEquipmentItem(mineralId, stageNum, unitId, slotId, bonusLv, masteryLv, seasonPatch, relicBonus);
       const evalInfo = evaluateItemAgainstEquipped(lord, item, autoCfg);
 
       if (evalInfo.shouldAutoSalvage) {
@@ -2843,6 +2905,567 @@
     };
   }
 
+  // ========================
+  // 5-3. 하위 광물 정련(레어 재료 · 천장) · 시간제 탐험 · 제국 유물 · 부옵 재련 · 공성 공방
+  // ========================
+
+  function ensureExtendedLordFields(lord, nowMs) {
+    if (!lord) return;
+    if (!lord.rareMaterials) lord.rareMaterials = PTE.State.createEmptyRareMaterials();
+    if (!lord.refinePity) lord.refinePity = PTE.State.createEmptyRefinePity();
+    if (!lord.relics) lord.relics = PTE.State.createEmptyRelics();
+    if (!Array.isArray(lord.relics.blueprints)) lord.relics.blueprints = [];
+    if (!Array.isArray(lord.relics.owned)) lord.relics.owned = [];
+    if (!Array.isArray(lord.relics.equipped)) lord.relics.equipped = [];
+    if (!lord.expedition) lord.expedition = PTE.State.createEmptyExpedition();
+    lord.siegeWorkshop = PTE.State.normalizeSiegeWorkshop(lord.siegeWorkshop, nowMs);
+  }
+
+  function getLowerTierMineralIds(lord) {
+    const highestTier = getHighestUnlockedForgeTier(lord);
+    return PTE.Config.MINERAL_ORDER.filter(function (mId) {
+      return PTE.Config.MINERALS[mId].tier < highestTier;
+    });
+  }
+
+  function getRareMaterialForMineral(mineralId) {
+    const order = PTE.Config.RARE_MATERIAL_ORDER;
+    for (let i = 0; i < order.length; i++) {
+      const rm = PTE.Config.RARE_MATERIALS[order[i]];
+      if (rm.sourceMinerals.indexOf(mineralId) !== -1) return rm;
+    }
+    return null;
+  }
+
+  /**
+   * 하위 광물 정련 → 레어 재료 획득 (실패 시 천장 게이지 누적 · 100% 도달 시 다음 시도 확정)
+   */
+  function refineLowerOreToMaterial(state, lordId, mineralId, tryCountRaw) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const lord = state.lords[lordId || getMyLordId(state)];
+    const mCfg = PTE.Config.MINERALS[mineralId];
+    if (!lord || !mCfg) return { ok: false, msg: '광물 정보를 찾을 수 없습니다.' };
+    ensureExtendedLordFields(lord, Date.now());
+
+    const highestTier = getHighestUnlockedForgeTier(lord);
+    if (mCfg.tier >= highestTier) {
+      return { ok: false, msg: '🔒 현재 진행 중이거나 상위 티어 광물(' + mCfg.name + ')은 정련에 사용할 수 없습니다. 상위 대장간 해금 후 하위 광물만 정련 가능합니다.' };
+    }
+
+    const rm = getRareMaterialForMineral(mineralId);
+    if (!rm) return { ok: false, msg: '이 광물은 레어 재료 정련 대상이 아닙니다.' };
+
+    const reqCount = Math.max(1, Math.min(20, Math.floor(Number(tryCountRaw) || 1)));
+    const orePerTry = rm.orePerTry;
+    const haveOre = Math.floor(lord.ores[mineralId] || 0);
+    const affordable = Math.floor(haveOre / orePerTry);
+    if (affordable <= 0) {
+      return { ok: false, msg: mCfg.name + ' 광석이 부족합니다. (1회 정련 ' + orePerTry + '개 필요)' };
+    }
+
+    const runs = Math.min(reqCount, affordable);
+    const relicBonus = getLordRelicBonuses(lord);
+    const effRate = clamp(rm.baseSuccessRate + (relicBonus.refineSuccessBonusPct || 0) / 100, 0.05, 0.95);
+
+    let gained = 0;
+    let pityHits = 0;
+    let spentOre = 0;
+
+    for (let i = 0; i < runs; i++) {
+      lord.ores[mineralId] = Math.max(0, (lord.ores[mineralId] || 0) - orePerTry);
+      spentOre += orePerTry;
+      const curPity = lord.refinePity[rm.id] || 0;
+      if (curPity >= 100) {
+        gained += 1;
+        pityHits += 1;
+        lord.rareMaterials[rm.id] = (lord.rareMaterials[rm.id] || 0) + 1;
+        lord.refinePity[rm.id] = 0;
+      } else if (Math.random() < effRate) {
+        gained += 1;
+        lord.rareMaterials[rm.id] = (lord.rareMaterials[rm.id] || 0) + 1;
+        lord.refinePity[rm.id] = 0;
+      } else {
+        lord.refinePity[rm.id] = Math.min(100, curPity + rm.pityPerFail);
+      }
+    }
+
+    const endPity = lord.refinePity[rm.id] || 0;
+    const msg = gained > 0
+      ? '✨ ' + mCfg.name + ' ' + spentOre.toLocaleString() + '개 정련 (' + runs + '회) → ' + rm.icon + ' ' + rm.name + ' +' + gained + '개 획득!' +
+        (pityHits > 0 ? ' (천장 확정 ' + pityHits + '회 포함)' : '') + ' · 현재 천장 ' + endPity + '%'
+      : '⚒️ ' + mCfg.name + ' ' + spentOre.toLocaleString() + '개 정련 (' + runs + '회) 실패 — ' + rm.name + ' 천장 게이지 ' + endPity + '% 누적' +
+        (endPity >= 100 ? ' (다음 정련 100% 확정!)' : '');
+
+    return {
+      ok: true,
+      materialId: rm.id,
+      runs: runs,
+      spentOre: spentOre,
+      gained: gained,
+      pityHits: pityHits,
+      pityPct: endPity,
+      msg: msg
+    };
+  }
+
+  /**
+   * 시간제 탐험 원정 파견 (하위 광물 보급품 선택 지참 시 설계도 발견 확률 상승 · 철인의 동상 장착 시 시간 -20%)
+   */
+  function startExpedition(state, lordId, zoneId, supplyMineralId, supplyTierLevel, wallNowMs) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const nowMs = getVirtualNowMs(state, wallNowMs);
+    const lord = state.lords[lordId || getMyLordId(state)];
+    const zone = PTE.Config.EXPEDITION_CONFIG.zones[zoneId];
+    if (!lord || !zone) return { ok: false, msg: '탐험 구역 정보를 찾을 수 없습니다.' };
+    ensureExtendedLordFields(lord, nowMs);
+
+    if (lord.expedition.active) {
+      return { ok: false, msg: '이미 탐험 원정대가 파견 중입니다. 완료 후 보상을 수령하세요.' };
+    }
+
+    const tierLv = Math.max(0, Math.min(3, Math.floor(Number(supplyTierLevel) || 0)));
+    const supplySpec = PTE.Config.EXPEDITION_CONFIG.oreSupplyTiers[tierLv] || PTE.Config.EXPEDITION_CONFIG.oreSupplyTiers[0];
+    let usedMineral = null;
+    let usedQty = 0;
+    let bonusProbPct = 0;
+
+    if (supplySpec.oreCost > 0) {
+      const mCfg = PTE.Config.MINERALS[supplyMineralId];
+      const highestTier = getHighestUnlockedForgeTier(lord);
+      if (!mCfg || mCfg.tier >= highestTier) {
+        return { ok: false, msg: '보급품은 현재 대장간보다 낮은 하위 광물만 지참할 수 있습니다.' };
+      }
+      if ((lord.ores[supplyMineralId] || 0) < supplySpec.oreCost) {
+        return { ok: false, msg: mCfg.name + ' 광석이 부족합니다. (' + supplySpec.oreCost + '개 필요)' };
+      }
+      lord.ores[supplyMineralId] = Math.max(0, (lord.ores[supplyMineralId] || 0) - supplySpec.oreCost);
+      usedMineral = supplyMineralId;
+      usedQty = supplySpec.oreCost;
+      bonusProbPct = supplySpec.bonusPct;
+    }
+
+    const relicBonus = getLordRelicBonuses(lord);
+    const timeRedPct = clamp(relicBonus.expeditionTimeReductionPct || 0, 0, 60);
+    const effDurationSec = Math.max(300, Math.round(zone.durationSec * (1 - timeRedPct / 100)));
+    const totalProbPct = Math.min(PTE.Config.EXPEDITION_CONFIG.maxBlueprintProbPct, zone.baseBlueprintProbPct + bonusProbPct);
+
+    lord.expedition.active = {
+      zoneId: zone.id,
+      startedAtMs: nowMs,
+      endsAtMs: nowMs + effDurationSec * 1000,
+      durationSec: effDurationSec,
+      totalProbPct: totalProbPct,
+      supplyMineral: usedMineral,
+      supplyQty: usedQty
+    };
+
+    const durMin = Math.round(effDurationSec / 60);
+    const durLabel = Math.floor(durMin / 60) + '시간' + (durMin % 60 > 0 ? ' ' + (durMin % 60) + '분' : '');
+    return {
+      ok: true,
+      expedition: lord.expedition.active,
+      msg: '🧭 [' + zone.name + '] 원정 파견 완료! (소요 ' + durLabel + (timeRedPct > 0 ? ' · 유물 -' + timeRedPct + '%' : '') + ' · 설계도 확률 ' + totalProbPct + '%)'
+    };
+  }
+
+  /**
+   * 완료된 탐험 원정 보상 수령 (설계도 발견 또는 탐사 진척도 천장 누적 · 전체 설계도 확보 시 레어 재료 보너스)
+   */
+  function claimExpedition(state, lordId, wallNowMs) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const nowMs = getVirtualNowMs(state, wallNowMs);
+    const lord = state.lords[lordId || getMyLordId(state)];
+    if (!lord) return { ok: false, msg: '영주 정보를 찾을 수 없습니다.' };
+    ensureExtendedLordFields(lord, nowMs);
+
+    const active = lord.expedition.active;
+    if (!active) return { ok: false, msg: '진행 중인 탐험 원정이 없습니다.' };
+    if (nowMs < active.endsAtMs) {
+      const remMin = Math.ceil((active.endsAtMs - nowMs) / 60000);
+      return { ok: false, msg: '아직 원정대가 귀환 중입니다. (약 ' + remMin + '분 남음)' };
+    }
+
+    const zone = PTE.Config.EXPEDITION_CONFIG.zones[active.zoneId];
+    const rewardGold = zone ? zone.rewardGold : 1200;
+    lord.gold += rewardGold;
+    lord.expedition.active = null;
+    lord.expedition.completedCount = (lord.expedition.completedCount || 0) + 1;
+
+    const missing = PTE.Config.RELICS_CONFIG.order.filter(function (rId) {
+      return lord.relics.blueprints.indexOf(rId) === -1;
+    });
+
+    if (missing.length === 0) {
+      // 모든 유물 설계도 보유 중이면 랜덤 레어 재료 1개 보너스
+      const rmOrder = PTE.Config.RARE_MATERIAL_ORDER;
+      const bonusMatId = rmOrder[Math.floor(Math.random() * rmOrder.length)];
+      const bonusMat = PTE.Config.RARE_MATERIALS[bonusMatId];
+      lord.rareMaterials[bonusMatId] = (lord.rareMaterials[bonusMatId] || 0) + 1;
+      lord.expedition.progressPct = 0;
+      return {
+        ok: true,
+        foundBlueprintId: null,
+        bonusMaterialId: bonusMatId,
+        rewardGold: rewardGold,
+        msg: '🧭 원정 귀환! 모든 설계도를 보유 중이어서 ' + bonusMat.icon + ' ' + bonusMat.name + ' +1개 및 +' + rewardGold.toLocaleString() + 'G를 획득했습니다!'
+      };
+    }
+
+    const failGain = zone ? zone.failProgressPct : 35;
+    const nextProgress = (lord.expedition.progressPct || 0) + failGain;
+    const guaranteedByPity = nextProgress >= 100;
+    const rolledSuccess = Math.random() * 100 < (active.totalProbPct || 35);
+
+    if (rolledSuccess || guaranteedByPity) {
+      const pickedId = missing[Math.floor(Math.random() * missing.length)];
+      const relicCfg = PTE.Config.RELICS_CONFIG.items[pickedId];
+      lord.relics.blueprints.push(pickedId);
+      lord.expedition.progressPct = 0;
+      return {
+        ok: true,
+        foundBlueprintId: pickedId,
+        guaranteedByPity: !rolledSuccess && guaranteedByPity,
+        rewardGold: rewardGold,
+        msg: '🎉 원정 대성공! ' + relicCfg.icon + ' [' + relicCfg.name + '] 설계도를 발견했습니다! (+' + rewardGold.toLocaleString() + 'G)'
+      };
+    }
+
+    lord.expedition.progressPct = Math.min(100, nextProgress);
+    return {
+      ok: true,
+      foundBlueprintId: null,
+      progressPct: lord.expedition.progressPct,
+      rewardGold: rewardGold,
+      msg: '🧭 원정 귀환 (+' + rewardGold.toLocaleString() + 'G) — 설계도는 발견하지 못했으나 탐사 진척도가 ' + lord.expedition.progressPct + '%로 상승했습니다!'
+    };
+  }
+
+  /**
+   * 제국 유물 제작 (발견한 설계도 + 레어 재료 소모 · 시즌 한정)
+   */
+  function craftRelic(state, lordId, relicId) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const lord = state.lords[lordId || getMyLordId(state)];
+    const cfg = PTE.Config.RELICS_CONFIG.items[relicId];
+    if (!lord || !cfg) return { ok: false, msg: '유물 정보를 찾을 수 없습니다.' };
+    ensureExtendedLordFields(lord, Date.now());
+
+    if (lord.relics.blueprints.indexOf(relicId) === -1) {
+      return { ok: false, msg: '아직 [' + cfg.name + '] 설계도를 탐험으로 발견하지 못했습니다.' };
+    }
+    if (lord.relics.owned.indexOf(relicId) !== -1) {
+      return { ok: false, msg: '이미 제작 완료한 유물입니다.' };
+    }
+
+    const missingParts = [];
+    Object.keys(cfg.cost || {}).forEach(function (rmId) {
+      const need = cfg.cost[rmId] || 0;
+      const have = lord.rareMaterials[rmId] || 0;
+      if (have < need) {
+        missingParts.push(PTE.Config.RARE_MATERIALS[rmId].name + ' ' + have + '/' + need);
+      }
+    });
+    if (missingParts.length > 0) {
+      return { ok: false, msg: '레어 재료가 부족합니다: ' + missingParts.join(', ') };
+    }
+
+    Object.keys(cfg.cost || {}).forEach(function (rmId) {
+      lord.rareMaterials[rmId] = Math.max(0, (lord.rareMaterials[rmId] || 0) - (cfg.cost[rmId] || 0));
+    });
+    lord.relics.owned.push(relicId);
+    let autoEquipped = false;
+    if (lord.relics.equipped.length < PTE.Config.RELICS_CONFIG.maxEquipped) {
+      lord.relics.equipped.push(relicId);
+      autoEquipped = true;
+    }
+
+    return {
+      ok: true,
+      relicId: relicId,
+      autoEquipped: autoEquipped,
+      msg: '🏛️ ' + cfg.icon + ' [' + cfg.name + '] 유물 제작 완료!' + (autoEquipped ? ' (자동 장착됨)' : '')
+    };
+  }
+
+  /**
+   * 제국 유물 장착 / 해제 토글 (최대 2슬롯)
+   */
+  function toggleEquipRelic(state, lordId, relicId) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const lord = state.lords[lordId || getMyLordId(state)];
+    const cfg = PTE.Config.RELICS_CONFIG.items[relicId];
+    if (!lord || !cfg) return { ok: false, msg: '유물 정보를 찾을 수 없습니다.' };
+    ensureExtendedLordFields(lord, Date.now());
+
+    if (lord.relics.owned.indexOf(relicId) === -1) {
+      return { ok: false, msg: '보유 중인 유물만 장착할 수 있습니다.' };
+    }
+    const idx = lord.relics.equipped.indexOf(relicId);
+    if (idx !== -1) {
+      lord.relics.equipped.splice(idx, 1);
+      return { ok: true, equipped: false, msg: cfg.icon + ' [' + cfg.name + '] 장착을 해제했습니다.' };
+    }
+    if (lord.relics.equipped.length >= PTE.Config.RELICS_CONFIG.maxEquipped) {
+      return { ok: false, msg: '유물은 최대 ' + PTE.Config.RELICS_CONFIG.maxEquipped + '개까지만 동시 장착할 수 있습니다. 기존 유물을 먼저 해제하세요.' };
+    }
+    lord.relics.equipped.push(relicId);
+    return { ok: true, equipped: true, msg: '✨ ' + cfg.icon + ' [' + cfg.name + '] 유물을 장착했습니다!' };
+  }
+
+  /**
+   * 종결 장비 부가옵션 재련 미리보기:
+   * - 대상 장비 티어 미만의 모든 하위 광물을 함께 소모
+   * - 전투 영향력 기반 가중치 × 현재 수치 진행도 보정 적용
+   * - 최대 수치(SUB_OPTIONS[key].max) 절대 초과 불가
+   */
+  function getSubOptionRefinePreview(lord, item, subOptIndex) {
+    if (!lord || !item || !Array.isArray(item.subOptions) || !item.subOptions[subOptIndex]) {
+      return { ok: false, reason: '재련할 부가옵션이 없습니다.' };
+    }
+    const mCfg = PTE.Config.MINERALS[item.mineral];
+    if (!mCfg || mCfg.tier <= 0) {
+      return { ok: false, reason: '구리 장비는 하위 광물이 없어 부가옵션 재련이 불가합니다. (청동 장비 이상 가능)' };
+    }
+
+    const opt = item.subOptions[subOptIndex];
+    const def = PTE.Config.SUB_OPTIONS[opt.key];
+    const rCfg = PTE.Config.REFINE_SUBOPT_CONFIG;
+    const spec = rCfg.optionSpecs[opt.key];
+    if (!def || !spec) return { ok: false, reason: '알 수 없는 부가옵션입니다.' };
+
+    const isMaxed = opt.value >= def.max - 1e-6;
+    const nextValue = Math.min(def.max, +(opt.value + spec.step).toFixed(2));
+    const actualGain = +(nextValue - opt.value).toFixed(2);
+    const ratio = clamp((opt.value - def.min) / Math.max(0.1, def.max - def.min), 0, 1);
+    const progressMult = 1 + ratio * 0.35; // 최대치에 가까워질수록 1.0x -> 1.35x
+    const basePerMineral = rCfg.tierBasePerMineral[item.mineral] || 100;
+    const qtyPerMineral = Math.max(10, Math.round(basePerMineral * spec.weight * progressMult));
+
+    const lowerMinerals = PTE.Config.MINERAL_ORDER.filter(function (id) {
+      return PTE.Config.MINERALS[id].tier < mCfg.tier;
+    });
+
+    const costs = {};
+    let canAfford = !isMaxed;
+    lowerMinerals.forEach(function (lmId) {
+      costs[lmId] = qtyPerMineral;
+      if (Math.floor(lord.ores[lmId] || 0) < qtyPerMineral) {
+        canAfford = false;
+      }
+    });
+
+    return {
+      ok: true,
+      key: opt.key,
+      name: def.name,
+      unit: def.unit,
+      currentValue: opt.value,
+      maxValue: def.max,
+      nextValue: nextValue,
+      actualGain: actualGain,
+      isMaxed: isMaxed,
+      impactGrade: spec.impactGrade,
+      impactLabel: spec.impactLabel,
+      weight: spec.weight,
+      lowerMinerals: lowerMinerals,
+      costs: costs,
+      qtyPerMineral: qtyPerMineral,
+      canAfford: canAfford
+    };
+  }
+
+  /**
+   * 종결 장비 부가옵션 재련 실행
+   */
+  function refineEquipmentSubOption(state, lordId, source, targetRef, subOptIndex) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const lord = state.lords[lordId || getMyLordId(state)];
+    if (!lord) return { ok: false, msg: '영주 정보를 찾을 수 없습니다.' };
+
+    let item = null;
+    if (source === 'equipped' && targetRef && targetRef.unitId && targetRef.slotId) {
+      item = lord.equipment && lord.equipment[targetRef.unitId] ? lord.equipment[targetRef.unitId][targetRef.slotId] : null;
+    } else if (source === 'inventory' && targetRef && targetRef.itemId) {
+      item = (lord.inventory || []).find(function (it) { return it.id === targetRef.itemId; }) || null;
+    }
+    if (!item) return { ok: false, msg: '대상 장비를 찾을 수 없습니다.' };
+
+    const preview = getSubOptionRefinePreview(lord, item, subOptIndex);
+    if (!preview.ok) return { ok: false, msg: preview.reason };
+    if (preview.isMaxed) return { ok: false, msg: '이미 최대 수치(' + preview.maxValue + preview.unit + ')에 도달한 옵션입니다!' };
+    if (!preview.canAfford) {
+      const lacks = preview.lowerMinerals
+        .filter(function (lmId) { return Math.floor(lord.ores[lmId] || 0) < preview.costs[lmId]; })
+        .map(function (lmId) { return PTE.Config.MINERALS[lmId].name + ' ' + Math.floor(lord.ores[lmId] || 0) + '/' + preview.costs[lmId]; });
+      return { ok: false, msg: '하위 광물이 부족합니다: ' + lacks.join(', ') };
+    }
+
+    preview.lowerMinerals.forEach(function (lmId) {
+      lord.ores[lmId] = Math.max(0, (lord.ores[lmId] || 0) - preview.costs[lmId]);
+    });
+
+    const opt = item.subOptions[subOptIndex];
+    const beforeVal = opt.value;
+    opt.value = preview.nextValue;
+
+    return {
+      ok: true,
+      item: item,
+      beforeValue: beforeVal,
+      afterValue: opt.value,
+      isMaxed: opt.value >= preview.maxValue - 1e-6,
+      msg: '✨ [' + item.name + '] ' + preview.name + ' 재련 완료! ' +
+        beforeVal + preview.unit + ' → ' + opt.value + preview.unit +
+        (opt.value >= preview.maxValue - 1e-6 ? ' (MAX 달성!)' : '')
+    };
+  }
+
+  /**
+   * 공성 공방(투석기 30분 / 성벽 보강재 10분) 당일 만료 동기화
+   */
+  function syncSiegeWorkshopDaily(lord, wallNowMs) {
+    if (!lord) return null;
+    const nowMs = typeof wallNowMs === 'number' ? wallNowMs : Date.now();
+    lord.siegeWorkshop = PTE.State.normalizeSiegeWorkshop(lord.siegeWorkshop, nowMs);
+    return lord.siegeWorkshop;
+  }
+
+  function isCastleWallReinforced(state, castleId, wallNowMs) {
+    const nowMs = getVirtualNowMs(state, wallNowMs);
+    const rt = state && state.castles ? state.castles[castleId] : null;
+    if (!rt || !rt.ownerId || !rt.wallReinforcement) return false;
+    const today = PTE.Config.getKstDateKey(nowMs);
+    return rt.wallReinforcement.ownerId === rt.ownerId && rt.wallReinforcement.validDateKey === today;
+  }
+
+  function startSiegeWorkshopCraft(state, lordId, itemType, mineralId, wallNowMs) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const nowMs = getVirtualNowMs(state, wallNowMs);
+    const lord = state.lords[lordId || getMyLordId(state)];
+    const cfg = PTE.Config.SIEGE_WORKSHOP_CONFIG[itemType];
+    const mCfg = PTE.Config.MINERALS[mineralId];
+    if (!lord || !cfg || !mCfg) return { ok: false, msg: '제작 정보를 찾을 수 없습니다.' };
+
+    const ws = syncSiegeWorkshopDaily(lord, nowMs);
+    const highestTier = getHighestUnlockedForgeTier(lord);
+    if (mCfg.tier >= highestTier) {
+      return { ok: false, msg: '🔒 현재 진행 중이거나 상위 티어 광물(' + mCfg.name + ')은 사용할 수 없습니다. 상위 대장간 해금 후 하위 광물로 제작하세요.' };
+    }
+    if (ws.crafting[itemType]) {
+      return { ok: false, msg: cfg.name + ' 제작이 이미 진행 중입니다. 완료 후 수령하세요.' };
+    }
+    if ((ws.stock[itemType] || 0) >= cfg.maxDailyStock) {
+      return { ok: false, msg: '오늘 보유 가능한 ' + cfg.name + ' 최대 수량(' + cfg.maxDailyStock + '개)에 도달했습니다.' };
+    }
+    if ((lord.ores[mineralId] || 0) < cfg.oreCost) {
+      return { ok: false, msg: mCfg.name + ' 광석이 부족합니다. (' + cfg.oreCost + '개 필요)' };
+    }
+
+    const today = PTE.Config.getKstDateKey(nowMs);
+    lord.ores[mineralId] = Math.max(0, (lord.ores[mineralId] || 0) - cfg.oreCost);
+    ws.crafting[itemType] = {
+      itemType: itemType,
+      mineralId: mineralId,
+      dateKey: today,
+      startedAtMs: nowMs,
+      endsAtMs: nowMs + cfg.craftDurationSec * 1000
+    };
+
+    const mins = Math.round(cfg.craftDurationSec / 60);
+    return {
+      ok: true,
+      crafting: ws.crafting[itemType],
+      msg: cfg.icon + ' ' + cfg.name + ' 제작 시작! (' + mCfg.name + ' ' + cfg.oreCost + '개 소모 · ' + mins + '분 소요 · 오늘 23:59까지 사용 가능)'
+    };
+  }
+
+  function claimSiegeWorkshopCraft(state, lordId, itemType, wallNowMs) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const nowMs = getVirtualNowMs(state, wallNowMs);
+    const lord = state.lords[lordId || getMyLordId(state)];
+    const cfg = PTE.Config.SIEGE_WORKSHOP_CONFIG[itemType];
+    if (!lord || !cfg) return { ok: false, msg: '제작 정보를 찾을 수 없습니다.' };
+
+    const ws = syncSiegeWorkshopDaily(lord, nowMs);
+    const job = ws.crafting[itemType];
+    if (!job) {
+      return { ok: false, msg: '수령할 ' + cfg.name + ' 제작 건이 없습니다. (날짜가 지나 만료되었을 수 있습니다.)' };
+    }
+    if (nowMs < job.endsAtMs) {
+      const remSec = Math.ceil((job.endsAtMs - nowMs) / 1000);
+      return { ok: false, msg: '아직 제작 중입니다. (' + Math.ceil(remSec / 60) + '분 남음)' };
+    }
+    ws.crafting[itemType] = null;
+    ws.stock[itemType] = Math.min(cfg.maxDailyStock, (ws.stock[itemType] || 0) + 1);
+
+    return {
+      ok: true,
+      stock: ws.stock[itemType],
+      msg: cfg.icon + ' ' + cfg.name + ' 1개 수령 완료! (당일 보유 ' + ws.stock[itemType] + '개 · 오늘 23:59까지 사용 가능)'
+    };
+  }
+
+  function installWallReinforcement(state, lordId, castleId, wallNowMs) {
+    const blocked = ensureActiveSeason(state);
+    if (blocked) return blocked;
+    const nowMs = getVirtualNowMs(state, wallNowMs);
+    const lord = state.lords[lordId || getMyLordId(state)];
+    const cfg = getCastleConfig(castleId);
+    const rt = state && state.castles ? state.castles[castleId] : null;
+    if (!lord || !cfg || !rt) return { ok: false, msg: '대상 성 정보를 찾을 수 없습니다.' };
+    if (!PTE.Config.CASTLE_TYPES[cfg.type].captureable) {
+      return { ok: false, msg: '본성에는 성벽 보강재를 설치할 수 없습니다.' };
+    }
+    if (rt.ownerId !== lord.id) {
+      return { ok: false, msg: '아군이 점령 중인 성에만 성벽 보강재를 설치할 수 있습니다.' };
+    }
+    if (isCastleWallReinforced(state, castleId, nowMs)) {
+      return { ok: false, msg: '이미 오늘 성벽 보강재가 설치된 성입니다! (성당 1중첩)' };
+    }
+    const ws = syncSiegeWorkshopDaily(lord, nowMs);
+    if ((ws.stock.wall_reinforce || 0) <= 0) {
+      return { ok: false, msg: '당일 제작한 성벽 보강재가 없습니다! [대장간 → 공성 공방]에서 제작(10분)하세요.' };
+    }
+
+    const today = PTE.Config.getKstDateKey(nowMs);
+    ws.stock.wall_reinforce -= 1;
+    rt.wallReinforcement = {
+      ownerId: lord.id,
+      installedAtMs: nowMs,
+      validDateKey: today
+    };
+
+    return {
+      ok: true,
+      wallReinforcement: rt.wallReinforcement,
+      remainingStock: ws.stock.wall_reinforce,
+      msg: '🧱 [' + getCastleName(state, castleId) + '] 성벽 보강재 설치 완료! (오늘 23:59까지 방어전 1회 발동: 체력 +55% · 방어력 +35% · 투석기 포격 방어)'
+    };
+  }
+
+  function hasReadyWorkshopOrExpedition(lord, wallNowMs) {
+    if (!lord) return false;
+    const nowMs = typeof wallNowMs === 'number' ? wallNowMs : Date.now();
+    if (lord.expedition && lord.expedition.active && nowMs >= lord.expedition.active.endsAtMs) {
+      return true;
+    }
+    const ws = lord.siegeWorkshop;
+    const today = PTE.Config.getKstDateKey(nowMs);
+    if (ws && ws.dateKey === today && ws.crafting) {
+      if (ws.crafting.catapult && nowMs >= ws.crafting.catapult.endsAtMs) return true;
+      if (ws.crafting.wall_reinforce && nowMs >= ws.crafting.wall_reinforce.endsAtMs) return true;
+    }
+    return false;
+  }
+
   function equipPendingCraft(state) {
     const blocked = ensureActiveSeason(state);
     if (blocked) return blocked;
@@ -2924,7 +3547,8 @@
     const playerStats = computeAllUnitStats(lord, state);
     const counterBonus = getLordCounterBonus(lord);
     const marchSupplyLv = (lord.research && lord.research.marchSupply) || 0;
-    const supplyHealPct = marchSupplyLv * 3; // 3% ~ 15%
+    const relicMarchBonus = getLordRelicBonuses(lord).marchSupplyBonusPct || 0;
+    const supplyHealPct = marchSupplyLv * 3 + relicMarchBonus; // 3% ~ 15% (+유물)
 
     const recordEvents = true;
     const atkLabel = formatLordLabel(state, lord, true);
@@ -3142,10 +3766,11 @@
     return Math.round(total);
   }
 
-  function attackCastle(state, attackerId, castleId, wallNowMs) {
+  function attackCastle(state, attackerId, castleId, wallNowMs, attackOptions) {
     const blocked = ensureActiveSeason(state);
     if (blocked) return blocked;
 
+    const opts = attackOptions && typeof attackOptions === 'object' ? attackOptions : {};
     const nowMs = getVirtualNowMs(state, wallNowMs);
     const nowSec = getSeasonElapsedSec(state, nowMs);
     state.season.elapsedSeconds = nowSec;
@@ -3187,26 +3812,83 @@
       return { ok: false, msg: '출정할 병력이 없습니다. 훈련소에서 병력을 충전하세요.' };
     }
 
+    // 공성용 투석기 & 성벽 보강재 판정 (당일 제작분만 유효 · 전투 1회 소모)
+    const atkWs = syncSiegeWorkshopDaily(attacker, nowMs);
+    let catapultUsed = false;
+    if (opts.useCatapult) {
+      if ((atkWs.stock.catapult || 0) <= 0) {
+        return { ok: false, msg: '당일 제작한 공성용 투석기가 없습니다! 투석기 옵션을 해제하거나 공성 공방에서 제작하세요.' };
+      }
+      atkWs.stock.catapult -= 1;
+      catapultUsed = true;
+    }
+
+    const wallReinforceUsed = !!(prevOwnerId && isCastleWallReinforced(state, castleId, nowMs));
+    if (wallReinforceUsed) {
+      runtime.wallReinforcement = null; // 방어전 1회 발동 후 소모
+    }
+
     const castleName = getCastleName(state, castleId);
     const prevOwnerName = prevOwnerObj ? formatLordLabel(state, prevOwnerObj, true) : '중립 수비대';
     const atkLabel = formatLordLabel(state, attacker, true);
 
-    // 반제국 연합 레이드 버프 판정 (방어자가 중앙 황실 성채 2개 이상 보유 시 발동)
+    // 반제국 연합 레이드 + 유물 + 공성용 투석기 / 성벽 보강재 전투 보정 적용
     const raidInfo = prevOwnerId ? getAntiEmpireRaidInfo(state, prevOwnerId, castleId) : { active: false, attackerStatBuffPct: 0, bountyGold: 0, grandCount: 0, stage: 0 };
+    const atkRelicBonus = getLordRelicBonuses(attacker);
+    const catCfg = PTE.Config.SIEGE_WORKSHOP_CONFIG.catapult;
+    const wallCfg = PTE.Config.SIEGE_WORKSHOP_CONFIG.wall_reinforce;
+
     const rawAtkStats = computeAllUnitStats(attacker, state);
-    const effAtkStats = raidInfo.active && raidInfo.attackerStatBuffPct > 0
+    let effAtkStats = raidInfo.active && raidInfo.attackerStatBuffPct > 0
       ? applyRaidBuffToAllUnitStats(rawAtkStats, raidInfo.attackerStatBuffPct)
       : rawAtkStats;
+    const extraSiegeAtkPct = (atkRelicBonus.siegeAtkPct || 0) + (catapultUsed ? catCfg.atkBuffPct : 0);
+    if (extraSiegeAtkPct > 0) {
+      effAtkStats = applySiegeCombatModifiers(effAtkStats, { atkPct: extraSiegeAtkPct });
+    }
 
     const defenderSide = getCastleDefenderSide(state, castleId);
+    let effDefStats = defenderSide.stats;
+    const defRelicBonus = prevOwnerObj ? getLordRelicBonuses(prevOwnerObj) : { defenseHpPct: 0 };
+    const extraDefHpPct = (defRelicBonus.defenseHpPct || 0) + (wallReinforceUsed ? wallCfg.defHpBuffPct : 0);
+    const extraDefArmorPct = wallReinforceUsed ? wallCfg.defArmorBuffPct : 0;
+    if (extraDefHpPct > 0 || extraDefArmorPct > 0) {
+      effDefStats = applySiegeCombatModifiers(effDefStats, { hpPct: extraDefHpPct, defPct: extraDefArmorPct });
+    }
+
+    // 투석기 선제 성벽 포격 (적 주둔군 체력 -8%, 단 성벽 보강재가 설치되어 있으면 완전 방어!)
+    const catapultBlocked = catapultUsed && wallReinforceUsed && wallCfg.blocksCatapultStrike;
+    let defenderCurrentHp = null;
+    let catapultPreDmgPct = 0;
+    if (catapultUsed && !catapultBlocked) {
+      catapultPreDmgPct = catCfg.preBattleHpDmgPct;
+      defenderCurrentHp = {};
+      PTE.Config.UNIT_ORDER.forEach(function (u) {
+        const cnt = Math.max(0, Math.round(defenderSide.troops[u] || 0));
+        const maxHp = cnt * effDefStats[u].hp;
+        defenderCurrentHp[u] = Math.max(cnt > 0 ? 1 : 0, Math.round(maxHp * (1 - catapultPreDmgPct / 100)));
+      });
+    }
+
+    const atkTags = [];
+    if (raidInfo.active) atkTags.push('연합 레이드 +' + raidInfo.attackerStatBuffPct + '%');
+    if (catapultUsed) atkTags.push('💣투석기');
+    const defTags = [];
+    if (wallReinforceUsed) defTags.push('🧱성벽보강');
+
     const atkSide = {
-      name: atkLabel + (raidInfo.active ? ' [반제국 연합 레이드 +' + raidInfo.attackerStatBuffPct + '%]' : ''),
+      name: atkLabel + (atkTags.length ? ' [' + atkTags.join('·') + ']' : ''),
       troops: cloneTroops(attacker.troops),
       stats: effAtkStats,
       counterBonus: getLordCounterBonus(attacker)
     };
+    const finalDefSide = Object.assign({}, defenderSide, {
+      name: defenderSide.name + (defTags.length ? ' [' + defTags.join('·') + ']' : ''),
+      stats: effDefStats,
+      currentHp: defenderCurrentHp
+    });
 
-    const res = simulateBattle(atkSide, defenderSide, true);
+    const res = simulateBattle(atkSide, finalDefSide, true);
     attacker.troops = cloneTroops(res.attackerRemaining);
 
     let lootGold = 0;
@@ -3223,6 +3905,7 @@
       runtime.ownerId = attackerId;
       runtime.lastCapturedAt = Math.floor(nowSec);
       runtime.scoreSyncedAtSec = nowSec;
+      runtime.wallReinforcement = null;
       // 점령 직후 새 소유자 기준 수비 편성 초기화 (초기 선발대 25% 배치, 나머지는 보호막 기간 중 시간당 충원)
       initCapturedCastleGarrison(state, attackerId, castleId, 0.25);
       // 성벽 요새화 + 황실 성채 2개+ 보유 시 보호시간 단축 반영
@@ -3235,14 +3918,15 @@
       attacker.stats.siegeWins = (attacker.stats.siegeWins || 0) + 1;
       attacker.stats.castlesCaptured += 1;
 
-      // 전리품 약탈 연구: 적 영주의 성 탈취 시 1~2시간 치 세금 약탈 (중립 성은 기본 보상)
+      // 전리품 약탈 연구 + 파성추의 혈인 유물 약탈 보너스
       const plunderLv = (attacker.research && attacker.research.warPlunder) || 0;
+      const plunderRelicMult = 1 + (atkRelicBonus.plunderGoldBonusPct || 0) / 100;
       if (prevOwnerId && plunderLv >= 1) {
         plunderHours = 1.0 + (plunderLv - 1) * 0.25;
         const hourlyCastleTax = PTE.Config.CASTLE_TYPES[cfg.type].taxPerTick * (3600 / PTE.Config.TAX_TICK_SECONDS);
-        lootGold = Math.round(hourlyCastleTax * plunderHours);
+        lootGold = Math.round(hourlyCastleTax * plunderHours * plunderRelicMult);
       } else {
-        lootGold = cfg.type === 'grand' ? 600 : 180;
+        lootGold = Math.round((cfg.type === 'grand' ? 600 : 180) * plunderRelicMult);
       }
 
       // 반제국 연합 레이드 탈환 성공 추가 골드 현상금
@@ -3251,6 +3935,7 @@
       }
       attacker.gold += lootGold + raidBountyGold;
 
+      const siegeItemNote = (catapultUsed ? ' · 💣투석기 투입' : '') + (wallReinforceUsed ? ' · 🧱보강재 돌파' : '');
       if (prevOwnerId && isPrevChampion(state, prevOwnerId) && attackerId !== prevOwnerId) {
         triggeredChallenger = true;
         runtime.challengerBuff = {
@@ -3262,7 +3947,7 @@
           state,
           'challenger',
           '🔥 ' + atkLabel + '이(가) 직전 시즌 [제국의 황제]의 영토([' + castleName + '])를 탈취하며 [제국에 도전한 자]가 되었습니다! (1시간 세금 2배' +
-            (raidBountyGold > 0 ? ' · 반제국 연합 레이드 현상금 +' + raidBountyGold.toLocaleString() + 'G' : '') + ')',
+            (raidBountyGold > 0 ? ' · 반제국 연합 레이드 현상금 +' + raidBountyGold.toLocaleString() + 'G' : '') + siegeItemNote + ')',
           nowMs
         );
       } else if (raidInfo.active) {
@@ -3270,7 +3955,7 @@
         logEntry = addChronicle(
           state,
           'challenger',
-          '🔥⚔️ [반제국 연합 레이드 ' + raidInfo.stage + '단계] ' + atkLabel + '이(가) ' + prevOwnerName + '의 [' + castleName + ']을(를) 탈환했습니다! (현상금 +' + raidBountyGold.toLocaleString() + 'G)',
+          '🔥⚔️ [반제국 연합 레이드 ' + raidInfo.stage + '단계] ' + atkLabel + '이(가) ' + prevOwnerName + '의 [' + castleName + ']을(를) 탈환했습니다! (현상금 +' + raidBountyGold.toLocaleString() + 'G' + siegeItemNote + ')',
           nowMs
         );
       } else {
@@ -3278,7 +3963,7 @@
         logEntry = addChronicle(
           state,
           'war_important',
-          atkLabel + '이(가) [' + castleName + ']을(를) ' + prevOwnerName + '에게서 점령했습니다!',
+          atkLabel + '이(가) [' + castleName + ']을(를) ' + prevOwnerName + '에게서 점령했습니다!' + (siegeItemNote ? ' (' + siegeItemNote.slice(3) + ')' : ''),
           nowMs
         );
       }
@@ -3303,7 +3988,7 @@
       logEntry = addChronicle(
         state,
         'war',
-        atkLabel + '의 [' + castleName + '] 공성이 ' + prevOwnerName + '의 방어에 막혔습니다.',
+        atkLabel + '의 [' + castleName + '] 공성이 ' + prevOwnerName + '의 방어' + (wallReinforceUsed ? '(🧱성벽 보강재 발동!)' : '') + '에 막혔습니다.',
         nowMs
       );
     }
@@ -3312,7 +3997,7 @@
       kind: 'siege',
       title: '[' + castleName + '] 공성전 ' + (res.won ? '승리!' : '패배'),
       attackerLabel: atkLabel,
-      defenderLabel: defenderSide.name,
+      defenderLabel: finalDefSide.name,
       castleCfg: cfg,
       castleName: castleName,
       prevOwnerName: prevOwnerName,
@@ -3320,6 +4005,10 @@
       raidBountyGold: raidBountyGold,
       raidInfo: raidInfo,
       plunderHours: plunderHours,
+      catapultUsed: catapultUsed,
+      wallReinforceUsed: wallReinforceUsed,
+      catapultBlocked: catapultBlocked,
+      catapultPreDmgPct: catapultPreDmgPct,
       shieldSeconds: res.won ? shieldSecApplied : 0,
       shieldMinutes: res.won ? Math.round(shieldSecApplied / 60) : 0,
       shieldHours: res.won ? +(shieldSecApplied / 3600).toFixed(2) : 0,
@@ -3335,6 +4024,8 @@
       won: res.won,
       prevOwnerId: prevOwnerId,
       triggeredChallenger: triggeredChallenger,
+      catapultUsed: catapultUsed,
+      wallReinforceUsed: wallReinforceUsed,
       logEntry: logEntry,
       report: report
     };
@@ -4061,6 +4752,7 @@
     });
 
     lord.lastResourceSyncMs = effectiveEndMs;
+    syncSiegeWorkshopDaily(lord, nowMs);
     return { settledSec: Math.floor(dtSec), grantedCharges: grantedCharges };
   }
 
@@ -4513,6 +5205,22 @@
     getOreSaleOverview: getOreSaleOverview,
     sellLowerTierOre: sellLowerTierOre,
     sellAllLowerTierOres: sellAllLowerTierOres,
+    getLordRelicBonuses: getLordRelicBonuses,
+    getLowerTierMineralIds: getLowerTierMineralIds,
+    getRareMaterialForMineral: getRareMaterialForMineral,
+    refineLowerOreToMaterial: refineLowerOreToMaterial,
+    startExpedition: startExpedition,
+    claimExpedition: claimExpedition,
+    craftRelic: craftRelic,
+    toggleEquipRelic: toggleEquipRelic,
+    getSubOptionRefinePreview: getSubOptionRefinePreview,
+    refineEquipmentSubOption: refineEquipmentSubOption,
+    syncSiegeWorkshopDaily: syncSiegeWorkshopDaily,
+    isCastleWallReinforced: isCastleWallReinforced,
+    startSiegeWorkshopCraft: startSiegeWorkshopCraft,
+    claimSiegeWorkshopCraft: claimSiegeWorkshopCraft,
+    installWallReinforcement: installWallReinforcement,
+    hasReadyWorkshopOrExpedition: hasReadyWorkshopOrExpedition,
     challengeMine: challengeMine,
     attackCastle: attackCastle,
     getLordRankings: getLordRankings,

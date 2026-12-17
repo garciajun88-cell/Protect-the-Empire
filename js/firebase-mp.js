@@ -665,7 +665,7 @@ const FirebaseMP = {
    * [트랜잭션] 대륙 공성전 및 성 점령
    * - 상대방 players/{targetUid}의 최신 장비/연구 스펙과 world/map의 수비 병력(경과 회복 반영)을 불러와 정확히 계산
    */
-  async attackCastleTransaction(uid, castleId, expectedSeasonMeta) {
+  async attackCastleTransaction(uid, castleId, expectedSeasonMeta, attackOptions) {
     const nowMs = Date.now();
     try {
       const res = await runTransaction(db, async (tx) => {
@@ -704,7 +704,7 @@ const FirebaseMP = {
           nowMs
         );
 
-        const battleOut = PTE.Engine.attackCastle(txState, uid, castleId, nowMs);
+        const battleOut = PTE.Engine.attackCastle(txState, uid, castleId, nowMs, attackOptions || {});
         if (!battleOut.ok) {
           throw makeGameError(battleOut.msg);
         }
@@ -717,6 +717,49 @@ const FirebaseMP = {
         tx.set(worldLogsRef(), stripUndefined({ entries: txState.chronicle.slice(0, 30), updatedAtMs: nowMs }));
 
         return battleOut;
+      });
+      return res;
+    } catch (err) {
+      return { ok: false, code: err.gameCode || null, msg: translateFirebaseError(err) };
+    }
+  },
+
+  /**
+   * [트랜잭션] 아군 점령 성에 당일 제작한 성벽 보강재 설치 (world/map + players/{uid})
+   */
+  async installWallReinforcementTransaction(uid, castleId, expectedSeasonMeta) {
+    const nowMs = Date.now();
+    try {
+      const res = await runTransaction(db, async (tx) => {
+        const metaSnap = await tx.get(metaSeasonRef());
+        const mapSnap = await tx.get(worldMapRef());
+        const playerSnap = await tx.get(playerDocRef(uid));
+
+        if (!metaSnap.exists() || !mapSnap.exists() || !playerSnap.exists()) {
+          throw makeGameError('월드 또는 플레이어 정보를 불러올 수 없습니다.');
+        }
+
+        const metaData = metaSnap.data();
+        checkSeasonTokenMatch(metaData, expectedSeasonMeta);
+
+        const txState = buildTxState(
+          metaData,
+          mapSnap.data(),
+          { entries: [] },
+          { [uid]: playerSnap.data() },
+          uid,
+          nowMs
+        );
+
+        PTE.Engine.settlePlayerResourcesUpTo(txState, uid, nowMs);
+        const out = PTE.Engine.installWallReinforcement(txState, uid, castleId, nowMs);
+        if (!out.ok) {
+          throw makeGameError(out.msg);
+        }
+
+        tx.set(worldMapRef(), stripUndefined({ castles: txState.castles, updatedAtMs: nowMs }));
+        tx.set(playerDocRef(uid), PTE.State.serializePlayerForFirestore(txState.lords[uid]));
+        return out;
       });
       return res;
     } catch (err) {

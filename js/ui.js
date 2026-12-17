@@ -10,9 +10,15 @@
   const uiState = {
     activeTab: 'map',
     selectedCastleId: 'small_0',
+    forgeSubTab: 'craft',
     forgeMineral: 'copper',
     forgeUnit: 'infantry',
     forgeSlot: 'weapon',
+    refineTarget: { source: 'equipped', unitId: 'infantry', slotId: 'weapon', itemId: null },
+    expeditionSupplyMineral: null,
+    expeditionSupplyTier: 0,
+    siegeCraftMineral: null,
+    useCatapultNextAttack: false,
     researchCategory: 'resource',
     draftRatio: null,
     selectedTitleBuffId: null,
@@ -796,6 +802,12 @@
         : '💰 하위 광물 판매';
     }
 
+    const forgeNavBtn = document.querySelector('#main-nav .nav-tab[data-tab="forge"]');
+    if (forgeNavBtn) {
+      const hasReady = PTE.Engine.hasReadyWorkshopOrExpedition(player);
+      forgeNavBtn.classList.toggle('has-ready-dot', !!hasReady);
+    }
+
     const rates = PTE.Engine.getMiningRatesPerMin(player, state);
     const taxMin = PTE.Engine.getTaxIncomePerMin(state, player.id);
     const taxPct = Math.min(100, (state.taxTimer / PTE.Config.TAX_TICK_SECONDS) * 100);
@@ -1281,6 +1293,14 @@
           '</g>';
       }
 
+      const isReinforced = PTE.Engine.isCastleWallReinforced(state, cfg.id);
+      const wallBadgeSvg = isReinforced
+        ? '<g>' +
+            '<circle cx="' + (cfg.x - r + 2) + '" cy="' + (cfg.y - r + 2) + '" r="8" fill="rgba(180,83,9,0.95)" stroke="#fcd34d" stroke-width="1.2" />' +
+            '<text x="' + (cfg.x - r + 2) + '" y="' + (cfg.y - r + 5) + '" text-anchor="middle" font-size="9">🧱</text>' +
+          '</g>'
+        : '';
+
       const selRing = isSelected
         ? '<circle class="castle-selected-ring" cx="' + cfg.x + '" cy="' + cfg.y + '" r="' + (r + 8) + '" />'
         : '';
@@ -1301,6 +1321,7 @@
           selRing +
           shapeSvg +
           challengerSvg +
+          wallBadgeSvg +
           '<text x="' + cfg.x + '" y="' + labelY + '" text-anchor="middle" fill="' +
             (isEmptyCap ? '#8a94a6' : (isChampCapital ? '#fff0a6' : (cfg.type === 'grand' ? '#ffe08a' : (owner && owner.id === state.myUid ? '#ffd770' : '#cfd6e3')))) +
             '" font-size="' + (cfg.type === 'small' ? '9.5' : '11') + '" font-weight="' + (cfg.type === 'small' || isEmptyCap ? '500' : '700') + '" ' +
@@ -1483,7 +1504,16 @@
         ? ' <span class="text-emerald" style="font-size:12px;">(레이드 적용 내 전투력 ' + fmt(effectivePlayerPower) + ')</span>'
         : (player ? ' <span class="text-sub" style="font-size:12px;">(내 전투력 ' + fmt(playerPower) + ')</span>' : '');
 
+      const isWallReinforced = PTE.Engine.isCastleWallReinforced(state, selectedCfg.id);
+      const wallStatusBanner = isWallReinforced
+        ? '<div class="info-box" style="margin-top:8px;border-color:rgba(251,191,36,0.55);background:rgba(120,53,15,0.28);font-size:12px;">' +
+            '🧱 <b class="text-gold">성벽 보강재 가동 중 (오늘 23:59까지)</b><br/>' +
+            '<span class="text-sub">방어전 1회 발동: 수비군 체력 +55% · 방어력 +35% · 적 투석기 포격(12%) 완전 방어</span>' +
+          '</div>'
+        : '';
+
       defenderHtml =
+        wallStatusBanner +
         '<div class="info-box" style="margin-top:8px;">' +
           '<div class="info-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
             '<span>수비군: ' + escapeHtml(defSide.name) + '</span>' + ratioTag +
@@ -1502,12 +1532,20 @@
       } else if (rt.ownerId === myUid) {
         const curDefTotal = PTE.Engine.getTotalTroops(defSide.troops);
         const tgtDefTotal = defSide.targetTroops ? PTE.Engine.getTotalTroops(defSide.targetTroops) : curDefTotal;
+        const myWs = PTE.Engine.syncSiegeWorkshopDaily(player);
+        const wallStock = (myWs && myWs.stock && myWs.stock.wall_reinforce) || 0;
+        const wallInstallBtn = isWallReinforced
+          ? '<button type="button" class="btn btn-sm" disabled style="width:100%;margin-top:6px;">🧱 성벽 보강재 가동 중 (오늘 23:59까지 · 1회 방어)</button>'
+          : (wallStock > 0
+            ? '<button type="button" class="btn btn-emerald btn-sm" data-action="install-wall-reinforce" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:6px;">🧱 성벽 보강재 설치하기 (당일 보유 ' + wallStock + '개)</button>'
+            : '<button type="button" class="btn btn-sm" data-action="open-forge-subtab" data-subtab="siege" style="width:100%;margin-top:6px;">🧱 성벽 보강재 제작하러 가기 (10분 · 공성 공방)</button>');
         actionBtnHtml =
           '<div class="info-box" style="margin-top:8px;font-size:12px;display:flex;justify-content:space-between;align-items:center;">' +
             '<span>✓ 아군 점령 영토 (세금·패권 점수 누적 중)</span>' +
             '<b class="text-emerald">주둔 ' + fmt(curDefTotal) + ' / 목표 ' + fmt(tgtDefTotal) + '명</b>' +
           '</div>' +
-          '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">🛡️ 수비 편성하기</button>';
+          '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">🛡️ 수비 편성하기</button>' +
+          wallInstallBtn;
       } else if (!isAdjacent) {
         const linkedNames = selectedCfg.neighbors.map(function (nId) { return PTE.Engine.getCastleName(state, nId); }).join(', ');
         actionBtnHtml =
@@ -1522,13 +1560,29 @@
         actionBtnHtml =
           '<button class="btn btn-gold" data-nav-jump="barracks" style="width:100%;margin-top:10px;">병력 전멸 — 훈련소에서 충전하기</button>';
       } else {
+        const myWs = PTE.Engine.syncSiegeWorkshopDaily(player);
+        const catStock = (myWs && myWs.stock && myWs.stock.catapult) || 0;
+        if (catStock <= 0) uiState.useCatapultNextAttack = false;
+        const catapultBoxHtml =
+          '<div class="catapult-toggle-box">' +
+            '<label class="catapult-toggle-label">' +
+              '<input type="checkbox" data-toggle-catapult="true" ' + (uiState.useCatapultNextAttack && catStock > 0 ? 'checked' : '') + ' ' + (catStock <= 0 ? 'disabled' : '') + ' />' +
+              '<span>💣 <b>공성용 투석기 투입</b> (공격력 +18% · 선제 포격 -12%)</span>' +
+            '</label>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:4px;font-size:11.5px;">' +
+              '<span class="' + (catStock > 0 ? 'text-gold' : 'text-muted') + '">당일 보유: <b>' + catStock + '개</b> (오늘 23:59 만료)</span>' +
+              '<button type="button" class="btn btn-xs" data-action="open-forge-subtab" data-subtab="siege">공성 공방 →</button>' +
+            '</div>' +
+          '</div>';
         actionBtnHtml =
+          catapultBoxHtml +
           '<div class="launch-anim-row">' +
             '<span class="text-sub" style="font-size:12px;">공성전 전투 연출</span>' +
             buildAnimSwitchHtml(animOn, '애니메이션 ' + (animOn ? 'ON' : 'OFF')) +
           '</div>' +
           '<button class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + selectedCfg.id + '" style="width:100%;margin-top:8px;">' +
             (ownerRaidInfo.active ? '🔥⚔️ [반제국 연합 레이드] ' : '⚔️ ') +
+            (uiState.useCatapultNextAttack && catStock > 0 ? '💣 ' : '') +
             '[' + escapeHtml(selectedName) + '] 공성전 출정</button>';
       }
     }
@@ -2514,6 +2568,9 @@
       });
 
       const roleClasses = (isMain ? 'is-main-castle ' : '') + (isZero ? 'is-zero-castle ' : '');
+      const castleWallActive = PTE.Engine.isCastleWallReinforced(state, cfg.id);
+      const myWsDef = PTE.Engine.syncSiegeWorkshopDaily(player);
+      const wallStockDef = (myWsDef && myWsDef.stock && myWsDef.stock.wall_reinforce) || 0;
 
       cardsHtml +=
         '<div class="panel panel-gold defense-castle-card ' + roleClasses + (isFocused ? 'focused ' : '') + (dirty ? 'dirty' : '') + '" data-defense-card="' + cfg.id + '" id="defense-card-' + cfg.id + '">' +
@@ -2528,6 +2585,11 @@
             '<button type="button" class="btn btn-xs ' + (isZero ? 'btn-crimson' : '') + '" data-action="defense-toggle-zero" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>' +
               (isZero ? '🚫 수비 0 지정됨 (해제)' : '🚫 수비 0 지정') +
             '</button>' +
+            (castleWallActive
+              ? '<span class="badge badge-gold">🧱 보강 가동 (오늘 23:59)</span>'
+              : (wallStockDef > 0
+                ? '<button type="button" class="btn btn-emerald btn-xs" data-action="install-wall-reinforce" data-castle-id="' + cfg.id + '" ' + (isOffseason ? 'disabled' : '') + '>🧱 보강재 설치 (' + wallStockDef + '개)</button>'
+                : '<button type="button" class="btn btn-xs" data-action="open-forge-subtab" data-subtab="siege">🧱 보강재 제작</button>')) +
           '</div>' +
           '<div class="defense-meta-row">' +
             '<span class="badge ' + (shieldRem > 0 ? 'badge-protected' : '') + '" data-def-shield>' + (shieldRem > 0 ? '🛡️ 보호막 ' + fmtTime(shieldRem) : '보호막 없음') + '</span>' +
@@ -2691,6 +2753,524 @@
   // 5. 탭 4: 대장간 (병종 일괄 장비 + Lv.101 명품 표시)
   // ========================
 
+  function buildForgeSubtabsHtml(player) {
+    const nowMs = Date.now();
+    const activeSub = uiState.forgeSubTab || 'craft';
+    const expReady = !!(player && player.expedition && player.expedition.active && nowMs >= player.expedition.active.endsAtMs);
+    const ws = player ? PTE.Engine.syncSiegeWorkshopDaily(player, nowMs) : null;
+    const siegeReady = !!(ws && ws.crafting && (
+      (ws.crafting.catapult && nowMs >= ws.crafting.catapult.endsAtMs) ||
+      (ws.crafting.wall_reinforce && nowMs >= ws.crafting.wall_reinforce.endsAtMs)
+    ));
+    const tabs = [
+      { id: 'craft', label: '⚒️ 장비 제작', ready: false },
+      { id: 'refine', label: '✨ 부옵 재련', ready: false },
+      { id: 'relic', label: '🏛️ 유물 · 탐험', ready: expReady },
+      { id: 'siege', label: '💣 공성 공방', ready: siegeReady }
+    ];
+    return (
+      '<div class="forge-subtabs">' +
+        tabs.map(function (t) {
+          return (
+            '<button type="button" class="forge-subtab-btn ' + (activeSub === t.id ? 'active' : '') + (t.ready ? ' has-ready' : '') + '" data-forge-subtab="' + t.id + '">' +
+              t.label + (t.ready ? ' <span class="ready-pill">완료!</span>' : '') +
+            '</button>'
+          );
+        }).join('') +
+      '</div>'
+    );
+  }
+
+  function renderForgeRefineSubTab(state, player, isOffseason) {
+    const candidates = [];
+    PTE.Config.UNIT_ORDER.forEach(function (u) {
+      const uCfg = PTE.Config.UNIT_TYPES[u];
+      PTE.Config.EQUIP_SLOTS.forEach(function (sl) {
+        const it = player.equipment && player.equipment[u] ? player.equipment[u][sl.id] : null;
+        if (it && Array.isArray(it.subOptions) && it.subOptions.length > 0 && PTE.Config.MINERALS[it.mineral] && PTE.Config.MINERALS[it.mineral].tier >= 1) {
+          candidates.push({
+            source: 'equipped',
+            unitId: u,
+            slotId: sl.id,
+            itemId: it.id,
+            badge: uCfg.icon + ' 장착',
+            item: it
+          });
+        }
+      });
+    });
+    (player.inventory || []).forEach(function (it) {
+      if (it && Array.isArray(it.subOptions) && it.subOptions.length > 0 && PTE.Config.MINERALS[it.mineral] && PTE.Config.MINERALS[it.mineral].tier >= 1) {
+        const uCfg = PTE.Config.UNIT_TYPES[it.unitId] || { icon: '🎒' };
+        candidates.push({
+          source: 'inventory',
+          unitId: it.unitId,
+          slotId: it.slotId,
+          itemId: it.id,
+          badge: uCfg.icon + ' 보관',
+          item: it
+        });
+      }
+    });
+
+    // 현재 선택 대상 유효성 보정
+    let selected = null;
+    if (uiState.refineTarget) {
+      selected = candidates.find(function (c) {
+        if (uiState.refineTarget.source === 'equipped') {
+          return c.source === 'equipped' && c.unitId === uiState.refineTarget.unitId && c.slotId === uiState.refineTarget.slotId;
+        }
+        return c.source === 'inventory' && c.itemId === uiState.refineTarget.itemId;
+      }) || null;
+    }
+    if (!selected && candidates.length > 0) {
+      selected = candidates[0];
+      uiState.refineTarget = {
+        source: selected.source,
+        unitId: selected.unitId,
+        slotId: selected.slotId,
+        itemId: selected.itemId
+      };
+    }
+
+    let listHtml = '';
+    if (candidates.length === 0) {
+      listHtml =
+        '<div class="info-box" style="text-align:center;padding:24px;color:var(--text-sub);">' +
+          '✨ 부가옵션이 붙은 <b>청동 이상 장비</b>가 없습니다.<br/>' +
+          '<small class="text-muted">청동~오리하르콘 장비에 부가옵션이 붙으면 하위 광물을 모두 소모해 옵션 수치를 최대치까지 연마할 수 있습니다.</small>' +
+        '</div>';
+    } else {
+      listHtml = '<div class="refine-item-list">';
+      candidates.forEach(function (c) {
+        const it = c.item;
+        const mc = PTE.Config.MINERALS[it.mineral];
+        const isSel = selected && c.source === selected.source && c.itemId === selected.itemId;
+        const subsTxt = it.subOptions.map(function (o) { return formatSubOption(o); }).join(' · ');
+        listHtml +=
+          '<button type="button" class="refine-item-btn ' + (isSel ? 'active' : '') + '" ' +
+            'data-refine-pick="true" data-source="' + c.source + '" data-unit="' + c.unitId + '" data-slot="' + c.slotId + '" data-item-id="' + it.id + '">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+              '<b style="color:' + mc.color + ';">' + mc.icon + ' ' + escapeHtml(it.name) + ' <small>Lv.' + it.level + '</small></b>' +
+              '<span class="badge ' + (c.source === 'equipped' ? 'badge-gold' : '') + '">' + c.badge + '</span>' +
+            '</div>' +
+            '<div class="text-sub" style="font-size:11.5px;margin-top:3px;text-align:left;">' + escapeHtml(subsTxt) + '</div>' +
+          '</button>';
+      });
+      listHtml += '</div>';
+    }
+
+    let detailHtml = '';
+    if (selected) {
+      const it = selected.item;
+      const mc = PTE.Config.MINERALS[it.mineral];
+      let optsHtml = '';
+      it.subOptions.forEach(function (opt, idx) {
+        const prev = PTE.Engine.getSubOptionRefinePreview(player, it, idx);
+        if (!prev.ok) return;
+        const pct = Math.min(100, Math.round((prev.currentValue / prev.maxValue) * 100));
+        const gradeClass = prev.impactGrade.indexOf('S') === 0 ? 'grade-s' : (prev.impactGrade.indexOf('A') === 0 ? 'grade-a' : 'grade-b');
+        const oreChips = prev.lowerMinerals.map(function (lmId) {
+          const lmCfg = PTE.Config.MINERALS[lmId];
+          const have = Math.floor(player.ores[lmId] || 0);
+          const need = prev.costs[lmId];
+          const ok = have >= need;
+          return '<span class="ore-cost-chip ' + (ok ? 'ok' : 'lack') + '">' + lmCfg.icon + ' ' + lmCfg.name + ' <b>' + fmt(have) + '/' + fmt(need) + '</b></span>';
+        }).join('');
+
+        optsHtml +=
+          '<div class="refine-opt-card">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+              '<div>' +
+                '<span class="impact-grade-pill ' + gradeClass + '">영향도 ' + prev.impactGrade + ' (' + prev.weight.toFixed(2) + 'x)</span> ' +
+                '<b style="font-size:14px;">' + escapeHtml(prev.name) + '</b>' +
+              '</div>' +
+              '<div class="' + (prev.isMaxed ? 'text-gold' : 'text-emerald') + '" style="font-weight:700;font-size:14px;">' +
+                prev.currentValue + prev.unit + ' / ' + prev.maxValue + prev.unit +
+                (prev.isMaxed ? ' <span class="badge badge-gold">MAX</span>' : ' <small class="text-sub">(→ ' + prev.nextValue + prev.unit + ')</small>') +
+              '</div>' +
+            '</div>' +
+            '<div class="text-muted" style="font-size:11.5px;margin:4px 0 6px;">' + escapeHtml(prev.impactLabel) + '</div>' +
+            '<div class="progress-track" style="margin-bottom:8px;"><div class="progress-fill" style="width:' + pct + '%;background:' + (prev.isMaxed ? 'var(--gold)' : 'var(--emerald)') + ';"></div></div>' +
+            (prev.isMaxed
+              ? '<div class="text-gold" style="font-size:12px;font-weight:600;">✓ 최대 수치 도달 완료 (상한 초과 불가)</div>'
+              : '<div class="text-sub" style="font-size:11.5px;margin-bottom:5px;">필요 하위 광물 (' + prev.lowerMinerals.length + '종 모두 소모):</div>' +
+                '<div class="ore-cost-grid">' + oreChips + '</div>' +
+                '<button type="button" class="btn btn-gold btn-sm" style="width:100%;margin-top:8px;" ' +
+                  'data-action="refine-subopt" data-source="' + selected.source + '" data-unit="' + selected.unitId + '" data-slot="' + selected.slotId + '" data-item-id="' + it.id + '" data-sub-idx="' + idx + '" ' +
+                  (!prev.canAfford || isOffseason ? 'disabled' : '') + '>' +
+                  '✨ ' + escapeHtml(prev.name) + ' 재련 (+' + prev.actualGain + prev.unit + ' → ' + prev.nextValue + prev.unit + ')' +
+                '</button>') +
+          '</div>';
+      });
+
+      detailHtml =
+        '<div class="panel panel-gold">' +
+          '<h3 class="panel-title">' +
+            '<span style="color:' + mc.color + ';">' + mc.icon + ' ' + escapeHtml(it.name) + ' (Lv.' + it.level + ')</span>' +
+            '<span class="badge badge-gold">' + formatMainStats(it) + '</span>' +
+          '</h3>' +
+          '<div class="info-box" style="margin-bottom:10px;font-size:12px;color:var(--text-sub);">' +
+            '💡 <b>부가옵션 재련 규칙</b>: 선택한 장비 티어보다 낮은 <b>모든 하위 광물</b>을 함께 소모해 원하는 옵션 수치를 올립니다. 전투 영향도가 큰 옵션(더블공격·회피·전체공격력 등)일수록 소모량이 높으며 <b>최대 수치는 넘길 수 없습니다.</b>' +
+          '</div>' +
+          optsHtml +
+        '</div>';
+    } else {
+      detailHtml =
+        '<div class="panel"><div class="text-sub" style="text-align:center;padding:30px 10px;">왼쪽 목록에서 재련할 장비를 선택하세요.</div></div>';
+    }
+
+    return (
+      '<div class="refine-layout">' +
+        '<div class="panel">' +
+          '<h3 class="panel-title"><span>✨ 재련 가능 장비 (' + candidates.length + ')</span><span class="badge">청동 이상 · 부옵 보유</span></h3>' +
+          listHtml +
+        '</div>' +
+        detailHtml +
+      '</div>'
+    );
+  }
+
+  function renderForgeRelicSubTab(state, player, isOffseason) {
+    const nowMs = Date.now();
+    const relicBonuses = PTE.Engine.getLordRelicBonuses(player);
+    const lowerMinerals = PTE.Engine.getLowerTierMineralIds(player);
+    const relics = player.relics || { blueprints: [], owned: [], equipped: [] };
+    const exp = player.expedition || { active: null, progressPct: 0, completedCount: 0 };
+    const rareMats = player.rareMaterials || {};
+    const pity = player.refinePity || {};
+
+    if (!uiState.expeditionSupplyMineral || lowerMinerals.indexOf(uiState.expeditionSupplyMineral) === -1) {
+      uiState.expeditionSupplyMineral = lowerMinerals.length > 0 ? lowerMinerals[0] : null;
+    }
+
+    // 1) 장착 유물 요약
+    const equippedCards = relics.equipped.map(function (rId) {
+      const cfg = PTE.Config.RELICS_CONFIG.items[rId];
+      if (!cfg) return '';
+      return '<span class="badge badge-gold" style="font-size:12px;padding:5px 10px;">' + cfg.icon + ' ' + escapeHtml(cfg.name) + '</span>';
+    }).join(' ') || '<span class="text-muted">장착 중인 유물이 없습니다 (최대 2개 장착 가능)</span>';
+
+    // 2) 시간제 탐험 원정 섹션
+    let expBodyHtml = '';
+    if (exp.active) {
+      const zone = PTE.Config.EXPEDITION_CONFIG.zones[exp.active.zoneId] || { name: '고대 유적', icon: '🧭' };
+      const remSec = Math.max(0, Math.ceil((exp.active.endsAtMs - nowMs) / 1000));
+      const totalSec = Math.max(1, exp.active.durationSec || 7200);
+      const pct = Math.min(100, Math.max(0, Math.round(((totalSec - remSec) / totalSec) * 100)));
+      const done = remSec <= 0;
+      const supText = exp.active.supplyMineral && exp.active.supplyQty > 0
+        ? PTE.Config.MINERALS[exp.active.supplyMineral].name + ' ' + fmt(exp.active.supplyQty) + '개 보급 지참'
+        : '보급품 없음';
+
+      expBodyHtml =
+        '<div class="expedition-active-box ' + (done ? 'is-done' : '') + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<b>' + zone.icon + ' [' + escapeHtml(zone.name) + '] 원정 ' + (done ? '귀환 완료!' : '진행 중') + '</b>' +
+            '<span class="badge ' + (done ? 'badge-emerald' : 'badge-gold') + '">' + (done ? '🎁 수령 가능' : '⏱ ' + fmtTime(remSec) + ' 남음') + '</span>' +
+          '</div>' +
+          '<div class="text-sub" style="font-size:12px;margin:6px 0;">설계도 발견 확률 <b class="text-gold">' + exp.active.totalProbPct + '%</b> · ' + escapeHtml(supText) + '</div>' +
+          '<div class="progress-track" style="margin-bottom:10px;"><div class="progress-fill" style="width:' + pct + '%;background:' + (done ? 'var(--emerald)' : 'var(--gold)') + ';"></div></div>' +
+          '<button type="button" class="btn ' + (done ? 'btn-emerald' : '') + '" data-action="claim-expedition" style="width:100%;" ' + (!done || isOffseason ? 'disabled' : '') + '>' +
+            (done ? '🎁 원정 보상 및 설계도 확인하기' : '⏳ 원정대 귀환 대기 중 (' + fmtTime(remSec) + ')') +
+          '</button>' +
+        '</div>';
+    } else {
+      const supplyTier = Number(uiState.expeditionSupplyTier) || 0;
+      const supplySpec = PTE.Config.EXPEDITION_CONFIG.oreSupplyTiers[supplyTier] || PTE.Config.EXPEDITION_CONFIG.oreSupplyTiers[0];
+      const timeRedPct = relicBonuses.expeditionTimeReductionPct || 0;
+
+      let supplyCtrlHtml = '';
+      if (lowerMinerals.length === 0) {
+        supplyCtrlHtml = '<div class="text-muted" style="font-size:12px;margin-bottom:8px;">💡 청동 대장간 해금 후 하위 광물을 보급품으로 챙겨가면 설계도 발견 확률이 최대 +18%p 상승합니다.</div>';
+      } else {
+        const minOpts = lowerMinerals.map(function (lmId) {
+          const lm = PTE.Config.MINERALS[lmId];
+          return '<option value="' + lmId + '" ' + (uiState.expeditionSupplyMineral === lmId ? 'selected' : '') + '>' + lm.icon + ' ' + lm.name + ' (보유 ' + fmt(player.ores[lmId] || 0) + ')</option>';
+        }).join('');
+        const tierOpts = PTE.Config.EXPEDITION_CONFIG.oreSupplyTiers.map(function (t) {
+          return '<option value="' + t.level + '" ' + (supplyTier === t.level ? 'selected' : '') + '>' + t.label + '</option>';
+        }).join('');
+        supplyCtrlHtml =
+          '<div class="supply-select-row">' +
+            '<label class="supply-field"><span>보급 하위 광물</span><select class="pte-select" data-exp-supply-mineral="true">' + minOpts + '</select></label>' +
+            '<label class="supply-field"><span>보급량 (확률 보너스)</span><select class="pte-select" data-exp-supply-tier="true">' + tierOpts + '</select></label>' +
+          '</div>';
+      }
+
+      const zoneCards = PTE.Config.EXPEDITION_CONFIG.zoneOrder.map(function (zId) {
+        const z = PTE.Config.EXPEDITION_CONFIG.zones[zId];
+        const effSec = Math.round(z.durationSec * (1 - timeRedPct / 100));
+        const effMin = Math.round(effSec / 60);
+        const durStr = Math.floor(effMin / 60) + '시간' + (effMin % 60 > 0 ? ' ' + (effMin % 60) + '분' : '');
+        const totalProb = Math.min(PTE.Config.EXPEDITION_CONFIG.maxBlueprintProbPct, z.baseBlueprintProbPct + (lowerMinerals.length > 0 ? supplySpec.bonusPct : 0));
+        const canAffordSupply = supplySpec.oreCost === 0 || (uiState.expeditionSupplyMineral && (player.ores[uiState.expeditionSupplyMineral] || 0) >= supplySpec.oreCost);
+
+        return (
+          '<div class="expedition-zone-card">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+              '<b>' + z.icon + ' ' + escapeHtml(z.name) + '</b>' +
+              '<span class="badge badge-gold">⏱ ' + durStr + (timeRedPct > 0 ? ' (-' + timeRedPct + '%)' : '') + '</span>' +
+            '</div>' +
+            '<div class="text-sub" style="font-size:11.5px;margin:4px 0 8px;">' + escapeHtml(z.desc) + '</div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+              '<span style="font-size:12px;">설계도 확률 <b class="text-emerald">' + totalProb + '%</b> · 보상 <b class="text-gold">+' + fmt(z.rewardGold) + 'G</b></span>' +
+              '<button type="button" class="btn btn-gold btn-sm" data-action="start-expedition" data-zone-id="' + z.id + '" ' + (!canAffordSupply || isOffseason ? 'disabled' : '') + '>🧭 원정 파견</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      expBodyHtml = supplyCtrlHtml + '<div class="expedition-zones-grid">' + zoneCards + '</div>';
+    }
+
+    // 3) 하위 광물 고대 정련 (레어 재료 + 천장 게이지)
+    const refineCardsHtml = PTE.Config.RARE_MATERIAL_ORDER.map(function (rmId) {
+      const rm = PTE.Config.RARE_MATERIALS[rmId];
+      const ownedMat = rareMats[rmId] || 0;
+      const curPity = pity[rmId] || 0;
+      const effRatePct = Math.round((rm.baseSuccessRate + (relicBonuses.refineSuccessBonusPct || 0) / 100) * 100);
+
+      const srcBtns = rm.sourceMinerals.map(function (mId) {
+        const mc = PTE.Config.MINERALS[mId];
+        const isLower = lowerMinerals.indexOf(mId) !== -1;
+        const have = Math.floor(player.ores[mId] || 0);
+        const can1 = isLower && have >= rm.orePerTry && !isOffseason;
+        const can5 = isLower && have >= rm.orePerTry * 2 && !isOffseason;
+        const batchRuns = Math.min(5, Math.floor(have / rm.orePerTry));
+        return (
+          '<div class="refine-ore-row">' +
+            '<div>' +
+              '<b style="color:' + mc.color + ';">' + mc.icon + ' ' + mc.name + '</b> ' +
+              '<small class="text-sub">보유 ' + fmt(have) + '개</small>' +
+              (!isLower ? ' <span class="badge">상위 티어 해금 필요</span>' : '') +
+            '</div>' +
+            '<div style="display:flex;gap:6px;">' +
+              '<button type="button" class="btn btn-gold btn-xs" data-action="refine-ore" data-mineral="' + mId + '" data-count="1" ' + (!can1 ? 'disabled' : '') + '>1회 (' + rm.orePerTry + ')</button>' +
+              '<button type="button" class="btn btn-emerald btn-xs" data-action="refine-ore" data-mineral="' + mId + '" data-count="5" ' + (!can5 ? 'disabled' : '') + '>' + (batchRuns >= 2 ? batchRuns + '회' : '5회') + '</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      return (
+        '<div class="rare-mat-card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+            '<b style="color:' + rm.color + ';font-size:14px;">' + rm.icon + ' ' + escapeHtml(rm.name) + '</b>' +
+            '<span class="badge badge-gold">보유 ' + fmt(ownedMat) + '개</span>' +
+          '</div>' +
+          '<div class="text-sub" style="font-size:11.5px;margin:4px 0 6px;">성공률 <b class="text-emerald">' + effRatePct + '%</b> · 실패 시 천장 +' + rm.pityPerFail + '% (100% 도달 시 다음 정련 확정)</div>' +
+          '<div class="pity-bar-wrap">' +
+            '<div class="pity-bar-head"><span>천장 게이지</span><b class="' + (curPity >= 100 ? 'text-gold' : 'text-sub') + '">' + curPity + '% / 100%' + (curPity >= 100 ? ' ✨다음 확정!' : '') + '</b></div>' +
+            '<div class="progress-track"><div class="progress-fill" style="width:' + curPity + '%;background:' + (curPity >= 100 ? 'var(--gold)' : rm.color) + ';"></div></div>' +
+          '</div>' +
+          '<div class="refine-ore-rows">' + srcBtns + '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    // 4) 제국 유물 6종 공방
+    const relicCardsHtml = PTE.Config.RELICS_CONFIG.order.map(function (rId) {
+      const cfg = PTE.Config.RELICS_CONFIG.items[rId];
+      const hasBp = relics.blueprints.indexOf(rId) !== -1;
+      const isOwned = relics.owned.indexOf(rId) !== -1;
+      const isEquipped = relics.equipped.indexOf(rId) !== -1;
+
+      let canCraft = hasBp && !isOwned && !isOffseason;
+      const costChips = Object.keys(cfg.cost || {}).map(function (rmId) {
+        const rm = PTE.Config.RARE_MATERIALS[rmId];
+        const need = cfg.cost[rmId];
+        const have = rareMats[rmId] || 0;
+        if (have < need) canCraft = false;
+        return '<span class="ore-cost-chip ' + (have >= need ? 'ok' : 'lack') + '">' + rm.icon + ' ' + rm.name + ' <b>' + have + '/' + need + '</b></span>';
+      }).join('');
+
+      let btnHtml = '';
+      if (isOwned) {
+        btnHtml =
+          '<button type="button" class="btn ' + (isEquipped ? 'btn-crimson' : 'btn-gold') + ' btn-sm" style="width:100%;" data-action="toggle-equip-relic" data-relic-id="' + rId + '" ' + (isOffseason ? 'disabled' : '') + '>' +
+            (isEquipped ? '✕ 장착 해제' : '✨ 유물 장착 (' + relics.equipped.length + '/' + PTE.Config.RELICS_CONFIG.maxEquipped + ')') +
+          '</button>';
+      } else if (hasBp) {
+        btnHtml =
+          '<button type="button" class="btn btn-emerald btn-sm" style="width:100%;" data-action="craft-relic" data-relic-id="' + rId + '" ' + (!canCraft ? 'disabled' : '') + '>' +
+            '🏛️ 유물 제작하기' +
+          '</button>';
+      } else {
+        btnHtml = '<button type="button" class="btn btn-sm" style="width:100%;" disabled>🔒 탐험으로 설계도 발굴 필요</button>';
+      }
+
+      return (
+        '<div class="relic-card ' + (isEquipped ? 'is-equipped' : (isOwned ? 'is-owned' : (hasBp ? 'has-bp' : 'is-locked'))) + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">' +
+            '<b style="font-size:14.5px;color:' + (isEquipped ? 'var(--gold)' : 'var(--text-main)') + ';">' + cfg.icon + ' ' + escapeHtml(cfg.name) + '</b>' +
+            (isEquipped ? '<span class="badge badge-gold">✨ 장착 중</span>' : (isOwned ? '<span class="badge badge-emerald">보유 중</span>' : (hasBp ? '<span class="badge badge-protected">📜 설계도 보유</span>' : '<span class="badge">미발견</span>'))) +
+          '</div>' +
+          '<div class="relic-flavor">"' + escapeHtml(cfg.flavor) + '"</div>' +
+          '<div class="relic-effect-box">⚡ ' + escapeHtml(cfg.effectSummary) + '</div>' +
+          (!isOwned ? '<div class="ore-cost-grid" style="margin:6px 0 8px;">' + costChips + '</div>' : '<div style="height:6px;"></div>') +
+          btnHtml +
+        '</div>'
+      );
+    }).join('');
+
+    return (
+      '<div class="panel panel-gold" style="margin-bottom:14px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+          '<div>' +
+            '<b>🏛️ 장착 중인 제국 유물 (' + relics.equipped.length + ' / ' + PTE.Config.RELICS_CONFIG.maxEquipped + ')</b> ' +
+            '<small class="text-sub">(설계도·유물·레어 재료는 매 시즌 완전 초기화)</small>' +
+          '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' + equippedCards + '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="relic-top-grid">' +
+        '<div class="panel">' +
+          '<h3 class="panel-title">' +
+            '<span>🧭 시간제 유적 탐험 (설계도 발굴)</span>' +
+            '<span class="badge badge-emerald">설계도 ' + relics.blueprints.length + '/' + PTE.Config.RELICS_CONFIG.order.length + ' · 천장 ' + (exp.progressPct || 0) + '%</span>' +
+          '</h3>' +
+          '<div class="info-box" style="margin-bottom:10px;font-size:12px;color:var(--text-sub);">' +
+            '병력 충전권과 무관하게 원정대를 파견해 유물 설계도를 찾습니다. 실패해도 <b>탐사 진척도</b>가 쌓여 100% 도달 시 미보유 설계도를 확정 획득합니다.' +
+            (relicBonuses.expeditionTimeReductionPct > 0 ? ' <b class="text-gold">🗿 철인의 동상 효과로 원정 시간 -' + relicBonuses.expeditionTimeReductionPct + '% 적용 중!</b>' : '') +
+          '</div>' +
+          expBodyHtml +
+        '</div>' +
+
+        '<div class="panel">' +
+          '<h3 class="panel-title"><span>⚗️ 하위 광물 고대 정련</span><span class="badge">실패 시 천장 게이지 누적</span></h3>' +
+          '<div class="rare-mats-stack">' + refineCardsHtml + '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="panel" style="margin-top:14px;">' +
+        '<h3 class="panel-title"><span>🏛️ 제국 유물 공방 (6종 · 최대 2개 장착)</span><span class="badge badge-gold">시즌 한정</span></h3>' +
+        '<div class="relic-cards-grid">' + relicCardsHtml + '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderForgeSiegeSubTab(state, player, isOffseason) {
+    const nowMs = Date.now();
+    const ws = PTE.Engine.syncSiegeWorkshopDaily(player, nowMs);
+    const remMidnightSec = PTE.Config.getSecondsUntilKstMidnight(nowMs);
+    const lowerMinerals = PTE.Engine.getLowerTierMineralIds(player);
+
+    if (!uiState.siegeCraftMineral || lowerMinerals.indexOf(uiState.siegeCraftMineral) === -1) {
+      let bestM = lowerMinerals.length > 0 ? lowerMinerals[0] : null;
+      lowerMinerals.forEach(function (lmId) {
+        if (!bestM || (player.ores[lmId] || 0) > (player.ores[bestM] || 0)) bestM = lmId;
+      });
+      uiState.siegeCraftMineral = bestM;
+    }
+
+    let mineralSelectorHtml = '';
+    if (lowerMinerals.length === 0) {
+      mineralSelectorHtml =
+        '<div class="info-box" style="margin-bottom:14px;border-color:var(--crimson);font-size:12.5px;">' +
+          '🔒 <b>청동 대장간 해금 후 이용 가능</b> — 공성용 투석기와 성벽 보강재는 상위 대장간 해금 후 남는 <b>하위 광물</b>로 제작할 수 있습니다.' +
+        '</div>';
+    } else {
+      const opts = lowerMinerals.map(function (lmId) {
+        const lm = PTE.Config.MINERALS[lmId];
+        return '<option value="' + lmId + '" ' + (uiState.siegeCraftMineral === lmId ? 'selected' : '') + '>' + lm.icon + ' ' + lm.name + ' 광석 (보유 ' + fmt(player.ores[lmId] || 0) + '개)</option>';
+      }).join('');
+      mineralSelectorHtml =
+        '<div class="panel" style="margin-bottom:14px;padding:12px 14px;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">' +
+            '<div><b>⛏️ 제작 투입 하위 광물 선택</b><br/><small class="text-sub">공성 병기 제작에 소모할 하위 티어 광석을 선택하세요.</small></div>' +
+            '<select class="pte-select" style="min-width:210px;" data-siege-craft-mineral="true">' + opts + '</select>' +
+          '</div>' +
+        '</div>';
+    }
+
+    function renderWorkshopCard(itemType) {
+      const cfg = PTE.Config.SIEGE_WORKSHOP_CONFIG[itemType];
+      const stock = (ws.stock && ws.stock[itemType]) || 0;
+      const job = ws.crafting ? ws.crafting[itemType] : null;
+      const mins = Math.round(cfg.craftDurationSec / 60);
+      const chosenM = uiState.siegeCraftMineral;
+      const haveOre = chosenM ? Math.floor(player.ores[chosenM] || 0) : 0;
+      const canStart = !job && !isOffseason && lowerMinerals.length > 0 && stock < cfg.maxDailyStock && haveOre >= cfg.oreCost;
+
+      let jobHtml = '';
+      if (job) {
+        const remSec = Math.max(0, Math.ceil((job.endsAtMs - nowMs) / 1000));
+        const pct = Math.min(100, Math.max(0, Math.round(((cfg.craftDurationSec - remSec) / cfg.craftDurationSec) * 100)));
+        const done = remSec <= 0;
+        jobHtml =
+          '<div class="siege-job-box ' + (done ? 'is-done' : '') + '">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;margin-bottom:5px;">' +
+              '<b>' + (done ? '✓ 제작 완료!' : '⚒️ 제작 진행 중...') + '</b>' +
+              '<span class="' + (done ? 'text-emerald' : 'text-gold') + '"><b>' + (done ? '수령 가능' : fmtMinSec(remSec) + ' 남음') + '</b></span>' +
+            '</div>' +
+            '<div class="progress-track" style="margin-bottom:8px;"><div class="progress-fill" style="width:' + pct + '%;background:' + (done ? 'var(--emerald)' : 'var(--gold)') + ';"></div></div>' +
+            '<button type="button" class="btn ' + (done ? 'btn-emerald' : '') + ' btn-sm" style="width:100%;" data-action="claim-siege-craft" data-siege-type="' + itemType + '" ' + (!done || isOffseason ? 'disabled' : '') + '>' +
+              (done ? '🎁 ' + cfg.name + ' 1개 수령하기' : '⏳ 제작 완료 대기 중') +
+            '</button>' +
+          '</div>';
+      } else {
+        jobHtml =
+          '<button type="button" class="btn ' + (itemType === 'catapult' ? 'btn-crimson' : 'btn-emerald') + '" style="width:100%;margin-top:8px;" ' +
+            'data-action="start-siege-craft" data-siege-type="' + itemType + '" ' + (!canStart ? 'disabled' : '') + '>' +
+            cfg.icon + ' ' + cfg.name + ' 제작 시작 (' + mins + '분 · 하위 광물 ' + cfg.oreCost + '개)' +
+          '</button>';
+      }
+
+      return (
+        '<div class="panel panel-gold siege-workshop-card">' +
+          '<h3 class="panel-title">' +
+            '<span>' + cfg.icon + ' ' + escapeHtml(cfg.name) + '</span>' +
+            '<span class="badge badge-gold">당일 보유 ' + stock + ' / ' + cfg.maxDailyStock + '</span>' +
+          '</h3>' +
+          '<div class="info-box" style="font-size:12px;color:var(--text-sub);margin-bottom:10px;">' + escapeHtml(cfg.desc) + '</div>' +
+          '<div class="stat-row"><span>제작 소요 시간</span><b class="text-gold">' + mins + '분 / 개</b></div>' +
+          '<div class="stat-row"><span>필요 하위 광물</span><b>' + fmt(cfg.oreCost) + '개</b></div>' +
+          '<div class="stat-row"><span>사용 기한</span><b class="text-crimson">오늘 23:59까지 (당일 제작분 한정)</b></div>' +
+          jobHtml +
+        '</div>'
+      );
+    }
+
+    const ownedCastles = PTE.Engine.getLordOwnedCaptureableCastles(state, player.id);
+    const wallStock = (ws.stock && ws.stock.wall_reinforce) || 0;
+    let ownedWallsHtml = '';
+    if (ownedCastles.length === 0) {
+      ownedWallsHtml = '<div class="text-muted" style="font-size:12px;text-align:center;padding:12px;">아직 점령 중인 관문·황실 성채가 없습니다.</div>';
+    } else {
+      ownedWallsHtml = '<div class="wall-install-grid">';
+      ownedCastles.forEach(function (cfg) {
+        const cName = PTE.Engine.getCastleName(state, cfg.id);
+        const active = PTE.Engine.isCastleWallReinforced(state, cfg.id, nowMs);
+        ownedWallsHtml +=
+          '<div class="wall-install-row">' +
+            '<div><b>' + (cfg.type === 'grand' ? '👑 ' : '🏯 ') + escapeHtml(cName) + '</b><br/><small class="' + (active ? 'text-gold' : 'text-sub') + '">' + (active ? '🧱 성벽 보강재 가동 중 (오늘 23:59까지)' : '보강재 미설치') + '</small></div>' +
+            (active
+              ? '<span class="badge badge-gold">✓ 가동 중</span>'
+              : '<button type="button" class="btn btn-emerald btn-xs" data-action="install-wall-reinforce" data-castle-id="' + cfg.id + '" ' + (wallStock <= 0 || isOffseason ? 'disabled' : '') + '>🧱 설치 (' + wallStock + '개)</button>') +
+          '</div>';
+      });
+      ownedWallsHtml += '</div>';
+    }
+
+    return (
+      '<div class="info-box" style="margin-bottom:14px;border-color:rgba(245,197,66,0.45);font-size:12.5px;">' +
+        '⏰ <b>당일 제작·당일 사용 규칙</b>: 공성용 투석기(30분)와 성벽 보강재(10분)는 <b>오늘(' + ws.dateKey + ') 제작한 물품만 사용 가능</b>하며, KST 자정(00:00)이 지나면 미사용 재고·설치 효과·미수령 제작분이 자동 만료됩니다. ' +
+        '<span class="badge badge-crimson" style="margin-left:4px;">자정까지 ' + fmtTime(remMidnightSec) + '</span>' +
+      '</div>' +
+      mineralSelectorHtml +
+      '<div class="siege-workshop-grid">' +
+        renderWorkshopCard('catapult') +
+        renderWorkshopCard('wall_reinforce') +
+      '</div>' +
+      '<div class="panel" style="margin-top:14px;">' +
+        '<h3 class="panel-title"><span>🧱 내 점령지 성벽 보강재 빠른 설치</span><span class="badge badge-emerald">당일 보유 ' + wallStock + '개</span></h3>' +
+        ownedWallsHtml +
+      '</div>'
+    );
+  }
+
   function renderForgeTab(state) {
     const container = document.getElementById('view-forge');
     const player = PTE.Engine.getMyLord(state);
@@ -2699,6 +3279,21 @@
       return;
     }
     const isOffseason = !state.season.isPreseason && state.season.status === 'offseason';
+    const subTabsHtml = buildForgeSubtabsHtml(player);
+    const activeSub = uiState.forgeSubTab || 'craft';
+
+    if (activeSub === 'refine') {
+      container.innerHTML = subTabsHtml + renderForgeRefineSubTab(state, player, isOffseason);
+      return;
+    }
+    if (activeSub === 'relic') {
+      container.innerHTML = subTabsHtml + renderForgeRelicSubTab(state, player, isOffseason);
+      return;
+    }
+    if (activeSub === 'siege') {
+      container.innerHTML = subTabsHtml + renderForgeSiegeSubTab(state, player, isOffseason);
+      return;
+    }
     const mId = uiState.forgeMineral;
     const mCfg = PTE.Config.MINERALS[mId];
     const stageNum = player.forgeStages[mId] || 0;
@@ -3096,6 +3691,7 @@
     }
 
     container.innerHTML =
+      subTabsHtml +
       '<div class="forge-layout">' +
         '<div>' +
           '<div class="panel panel-gold">' +
@@ -3995,6 +4591,18 @@
         ? '<div class="shield-box" style="margin-bottom:10px;">🛡️ <b>점령 보호막 활성화</b> — 지금부터 <b>' + shieldMinVal + '분</b> 동안 외부 공격으로부터 보호됩니다.' + shieldRedNote + '</div>'
         : '';
 
+      const siegeItemBanner = (report.catapultUsed || report.wallReinforceUsed)
+        ? '<div class="info-box" style="margin-bottom:10px;border-color:rgba(245,197,66,0.5);background:rgba(120,53,15,0.22);font-size:12px;">' +
+            (report.catapultUsed
+              ? '💣 <b>공성용 투석기 투입!</b> 공격력 +18%' + (report.catapultBlocked ? ' · <span class="text-gold">적 성벽 보강재가 선제 포격(12%)을 막아냈습니다!</span>' : ' · 선제 성벽 포격(적 주둔군 체력 -' + (report.catapultPreDmgPct || 12) + '%) 명중!')
+              : '') +
+            (report.catapultUsed && report.wallReinforceUsed ? '<br/>' : '') +
+            (report.wallReinforceUsed
+              ? '🧱 <b>수비측 성벽 보강재 발동!</b> 주둔군 체력 +55% · 방어력 +35% 적용 후 소모됨'
+              : '') +
+          '</div>'
+        : '';
+
       const totalSiegeGold = (report.lootGold || 0) + (report.raidBountyGold || 0);
       const goldBreakdownLabel = report.raidBountyGold > 0
         ? '전리품 ' + fmt(report.lootGold) + 'G + 레이드 현상금 ' + fmt(report.raidBountyGold) + 'G'
@@ -4003,6 +4611,7 @@
       bodyEl.innerHTML =
         chalBanner +
         raidBanner +
+        siegeItemBanner +
         shieldNote +
         '<div class="castle-info-grid" style="margin-top:0;">' +
           '<div class="info-box"><div class="info-label">전투 결과 (' + res.turns + '턴)</div><div class="info-value ' + (res.won ? 'text-emerald' : 'text-crimson') + '">' + (res.won ? '🏆 공성 승리 — 영토 점령!' : '💀 공성 패배 — 병력 후퇴') + '</div></div>' +
@@ -4487,6 +5096,11 @@
         troopLine = '<div class="troop-mini-row"><div class="troop-chip">🛡️ ' + defSide.troops.infantry + '명</div><div class="troop-chip">🐎 ' + defSide.troops.cavalry + '명</div><div class="troop-chip">🏹 ' + defSide.troops.archer + '명</div></div>';
       }
 
+      const sheetWallActive = PTE.Engine.isCastleWallReinforced(state, castleId);
+      if (sheetWallActive) {
+        detailHtml += '<div class="info-box" style="margin-top:8px;border-color:rgba(251,191,36,0.55);background:rgba(120,53,15,0.28);font-size:12px;">🧱 <b class="text-gold">성벽 보강재 가동 중</b> (체력+55% · 방어+35% · 투석기 포격 방어 · 오늘 23:59까지)</div>';
+      }
+
       detailHtml +=
         '<div class="info-box" style="margin-top:8px;">' +
           '<div class="info-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
@@ -4511,9 +5125,16 @@
       } else if (rt.ownerId === myUid) {
         const curDefTotal = PTE.Engine.getTotalTroops(defSide.troops);
         const tgtDefTotal = defSide.targetTroops ? PTE.Engine.getTotalTroops(defSide.targetTroops) : curDefTotal;
+        const myWsSheet = PTE.Engine.syncSiegeWorkshopDaily(player);
+        const wallStockSheet = (myWsSheet && myWsSheet.stock && myWsSheet.stock.wall_reinforce) || 0;
         detailHtml +=
           '<div class="info-box" style="margin-top:8px;font-size:12.5px;">✓ 아군 점령지 · 주둔 <b class="text-emerald">' + fmt(curDefTotal) + ' / ' + fmt(tgtDefTotal) + '명</b></div>' +
-          '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">🛡️ 수비 편성하기</button>';
+          '<button type="button" class="btn btn-gold" data-action="open-defense-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">🛡️ 수비 편성하기</button>' +
+          (sheetWallActive
+            ? '<button type="button" class="btn btn-sm" disabled style="width:100%;margin-top:6px;">🧱 성벽 보강재 가동 중 (오늘 23:59까지)</button>'
+            : (wallStockSheet > 0
+              ? '<button type="button" class="btn btn-emerald btn-sm" data-action="install-wall-reinforce" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:6px;">🧱 성벽 보강재 설치 (보유 ' + wallStockSheet + '개)</button>'
+              : '<button type="button" class="btn btn-sm" data-action="open-forge-subtab" data-subtab="siege" data-close-sheet="true" style="width:100%;margin-top:6px;">🧱 공성 공방에서 보강재 제작 (10분)</button>'));
       } else if (!isSheetAdjacent) {
         const linkedNames = cfg.neighbors.map(function (nId) { return PTE.Engine.getCastleName(state, nId); }).join(', ');
         detailHtml +=
@@ -4524,7 +5145,21 @@
       } else if (playerTroopsTotal <= 0) {
         detailHtml += '<button type="button" class="btn btn-gold" data-nav-jump="barracks" data-close-sheet="true" style="width:100%;margin-top:10px;">병력 전멸 — 훈련소로 이동</button>';
       } else {
-        detailHtml += '<button type="button" class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">' + (sheetRaidInfo.active ? '🔥⚔️ [반제국 연합 레이드] ' : '⚔️ ') + '[' + escapeHtml(name) + '] 공성전 출정</button>';
+        const myWsSheet = PTE.Engine.syncSiegeWorkshopDaily(player);
+        const catStockSheet = (myWsSheet && myWsSheet.stock && myWsSheet.stock.catapult) || 0;
+        if (catStockSheet <= 0) uiState.useCatapultNextAttack = false;
+        detailHtml +=
+          '<div class="catapult-toggle-box" style="margin-top:8px;">' +
+            '<label class="catapult-toggle-label">' +
+              '<input type="checkbox" data-toggle-catapult="true" ' + (uiState.useCatapultNextAttack && catStockSheet > 0 ? 'checked' : '') + ' ' + (catStockSheet <= 0 ? 'disabled' : '') + ' />' +
+              '<span>💣 <b>공성용 투석기 투입</b> (+18% 공 · 선제포격 -12%)</span>' +
+            '</label>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:11.5px;">' +
+              '<span class="' + (catStockSheet > 0 ? 'text-gold' : 'text-muted') + '">당일 보유: <b>' + catStockSheet + '개</b></span>' +
+              '<button type="button" class="btn btn-xs" data-action="open-forge-subtab" data-subtab="siege" data-close-sheet="true">공성 공방 →</button>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="btn btn-crimson" data-action="attack-castle" data-castle-id="' + castleId + '" data-close-sheet="true" style="width:100%;margin-top:10px;">' + (sheetRaidInfo.active ? '🔥⚔️ [반제국 연합 레이드] ' : '⚔️ ') + (uiState.useCatapultNextAttack && catStockSheet > 0 ? '💣 ' : '') + '[' + escapeHtml(name) + '] 공성전 출정</button>';
       }
     }
 

@@ -94,7 +94,9 @@
     PTE.UI.clearGuideHighlight();
     PTE.UI.clearAllDefenseDrafts();
     PTE.UI.uiState.lastAutoSalvageNotice = null;
+    PTE.UI.uiState.forgeSubTab = 'craft';
     PTE.UI.uiState.forgeMineral = 'copper';
+    PTE.UI.uiState.useCatapultNextAttack = false;
     PTE.UI.uiState.selectedCastleId = 'small_0';
   }
 
@@ -587,7 +589,26 @@
       return;
     }
 
-    // 3) 대장간 광물 / 병종 / 슬롯 / 연구 카테고리 선택
+    // 3) 대장간 서브탭 / 광물 / 병종 / 슬롯 / 재련 대상 / 연구 카테고리 선택
+    const fSubBtn = e.target.closest('[data-forge-subtab]');
+    if (fSubBtn) {
+      PTE.UI.uiState.forgeSubTab = fSubBtn.getAttribute('data-forge-subtab') || 'craft';
+      renderAll();
+      return;
+    }
+
+    const refPickBtn = e.target.closest('[data-refine-pick]');
+    if (refPickBtn) {
+      PTE.UI.uiState.refineTarget = {
+        source: refPickBtn.getAttribute('data-source') || 'equipped',
+        unitId: refPickBtn.getAttribute('data-unit') || 'infantry',
+        slotId: refPickBtn.getAttribute('data-slot') || 'weapon',
+        itemId: refPickBtn.getAttribute('data-item-id') || null
+      };
+      renderAll();
+      return;
+    }
+
     const mBtn = e.target.closest('[data-forge-mineral]');
     if (mBtn) {
       PTE.UI.uiState.forgeMineral = mBtn.getAttribute('data-forge-mineral');
@@ -721,6 +742,10 @@
     } else if (action === 'open-ore-sale') {
       if (!gameState.isSpectator) PTE.UI.openOreSaleModal(gameState);
       return;
+    } else if (action === 'open-forge-subtab') {
+      PTE.UI.uiState.forgeSubTab = actionEl.getAttribute('data-subtab') || 'craft';
+      PTE.UI.switchTab('forge', gameState);
+      return;
     } else if (action === 'open-defense-castle') {
       const castleId = actionEl.getAttribute('data-castle-id');
       PTE.UI.uiState.focusedDefenseCastleId = castleId;
@@ -768,13 +793,16 @@
     }
     if (actionInFlight || resetSyncInProgress) return;
 
-    // A) 공성전 (Firestore runTransaction — 상대 최신 스펙 + 경과 수비 병력 반영)
+    // A) 공성전 (Firestore runTransaction — 상대 최신 스펙 + 경과 수비 병력 + 투석기/성벽보강재 반영)
     if (action === 'attack-castle') {
       const castleId = actionEl.getAttribute('data-castle-id');
+      const useCatapult = !!PTE.UI.uiState.useCatapultNextAttack;
       actionInFlight = true;
-      PTE.UI.showToast('⚔️ 공성전 출정 중...');
+      PTE.UI.showToast(useCatapult ? '💣⚔️ 투석기 배치 · 공성전 출정 중...' : '⚔️ 공성전 출정 중...');
       try {
-        const res = await PTE.Firebase.attackCastleTransaction(gameState.myUid, castleId, getExpectedSeasonMeta());
+        const res = await PTE.Firebase.attackCastleTransaction(gameState.myUid, castleId, getExpectedSeasonMeta(), {
+          useCatapult: useCatapult
+        });
         if (!res.ok) {
           if (res.code === 'CLIENT_OUTDATED') {
             forceReloadLatestVersion(res.msg);
@@ -787,9 +815,34 @@
           PTE.UI.showToast(res.msg || '공성전을 진행할 수 없습니다.', true);
           return;
         }
+        PTE.UI.uiState.useCatapultNextAttack = false;
         if (res.report) {
           presentBattleOutcome(res.report);
         }
+        renderAll();
+      } finally {
+        actionInFlight = false;
+      }
+      return;
+    }
+
+    // A-2) 성벽 보강재 설치 (Firestore runTransaction — world/map + players/{uid})
+    if (action === 'install-wall-reinforce') {
+      const castleId = actionEl.getAttribute('data-castle-id');
+      actionInFlight = true;
+      try {
+        const res = await PTE.Firebase.installWallReinforcementTransaction(gameState.myUid, castleId, getExpectedSeasonMeta());
+        if (!res.ok) {
+          if (res.code === 'CLIENT_OUTDATED') {
+            forceReloadLatestVersion(res.msg);
+            return;
+          }
+          if (res.code === 'SEASON_RESET_CONFLICT') {
+            await resyncWorldAfterSeasonReset(true);
+            return;
+          }
+        }
+        if (res.msg) PTE.UI.showToast(res.msg, !res.ok);
         renderAll();
       } finally {
         actionInFlight = false;
@@ -936,6 +989,52 @@
         res = PTE.Engine.cleanInventoryInferior(gameState);
       } else if (action === 'upgrade-research') {
         res = PTE.Engine.upgradeResearch(gameState, myUid, actionEl.getAttribute('data-research'));
+      } else if (action === 'refine-ore') {
+        const mId = actionEl.getAttribute('data-mineral');
+        const cnt = parseInt(actionEl.getAttribute('data-count'), 10) || 1;
+        res = PTE.Engine.refineLowerOreToMaterial(gameState, myUid, mId, cnt);
+      } else if (action === 'start-expedition') {
+        const zId = actionEl.getAttribute('data-zone-id');
+        res = PTE.Engine.startExpedition(
+          gameState,
+          myUid,
+          zId,
+          PTE.UI.uiState.expeditionSupplyMineral,
+          PTE.UI.uiState.expeditionSupplyTier,
+          Date.now()
+        );
+      } else if (action === 'claim-expedition') {
+        res = PTE.Engine.claimExpedition(gameState, myUid, Date.now());
+      } else if (action === 'craft-relic') {
+        res = PTE.Engine.craftRelic(gameState, myUid, actionEl.getAttribute('data-relic-id'));
+      } else if (action === 'toggle-equip-relic') {
+        res = PTE.Engine.toggleEquipRelic(gameState, myUid, actionEl.getAttribute('data-relic-id'));
+      } else if (action === 'refine-subopt') {
+        const src = actionEl.getAttribute('data-source') || 'equipped';
+        const subIdx = parseInt(actionEl.getAttribute('data-sub-idx'), 10) || 0;
+        res = PTE.Engine.refineEquipmentSubOption(
+          gameState,
+          myUid,
+          src,
+          {
+            unitId: actionEl.getAttribute('data-unit'),
+            slotId: actionEl.getAttribute('data-slot'),
+            itemId: actionEl.getAttribute('data-item-id')
+          },
+          subIdx
+        );
+      } else if (action === 'start-siege-craft') {
+        const sType = actionEl.getAttribute('data-siege-type');
+        res = PTE.Engine.startSiegeWorkshopCraft(
+          gameState,
+          myUid,
+          sType,
+          PTE.UI.uiState.siegeCraftMineral,
+          Date.now()
+        );
+      } else if (action === 'claim-siege-craft') {
+        const sType = actionEl.getAttribute('data-siege-type');
+        res = PTE.Engine.claimSiegeWorkshopCraft(gameState, myUid, sType, Date.now());
       }
 
       if (res && res.msg) {
@@ -1005,6 +1104,34 @@
       PTE.Engine.toggleProtectedSubOption(gameState, subKey);
       renderAll();
       await persistMyPlayer();
+      return;
+    }
+
+    const catToggle = e.target.closest('[data-toggle-catapult]');
+    if (catToggle) {
+      PTE.UI.uiState.useCatapultNextAttack = !!catToggle.checked;
+      renderAll();
+      return;
+    }
+
+    const expMinSel = e.target.closest('[data-exp-supply-mineral]');
+    if (expMinSel) {
+      PTE.UI.uiState.expeditionSupplyMineral = expMinSel.value || null;
+      renderAll();
+      return;
+    }
+
+    const expTierSel = e.target.closest('[data-exp-supply-tier]');
+    if (expTierSel) {
+      PTE.UI.uiState.expeditionSupplyTier = parseInt(expTierSel.value, 10) || 0;
+      renderAll();
+      return;
+    }
+
+    const siegeMinSel = e.target.closest('[data-siege-craft-mineral]');
+    if (siegeMinSel) {
+      PTE.UI.uiState.siegeCraftMineral = siegeMinSel.value || null;
+      renderAll();
       return;
     }
 
@@ -1428,6 +1555,11 @@
           PTE.UI.renderActiveTab(gameState);
         } else if (tab === 'defense') {
           PTE.UI.patchDefenseLiveMetrics(gameState);
+        } else if (tab === 'forge' && (PTE.UI.uiState.forgeSubTab === 'relic' || PTE.UI.uiState.forgeSubTab === 'siege')) {
+          const activeEl = document.activeElement;
+          if (!activeEl || activeEl.tagName !== 'SELECT') {
+            PTE.UI.renderActiveTab(gameState);
+          }
         }
       }
     }, 250);

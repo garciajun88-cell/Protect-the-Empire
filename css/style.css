@@ -4206,3 +4206,372 @@ button, a, input, select, label {
   padding-top: 10px;
   border-top: 1px dashed rgba(217, 178, 82, 0.32);
 }
+
+/* ========================
+   대장간 서브탭 · 부옵 재련 · 유물/탐험 · 공성 공방 (v20261217)
+   ======================== */
+
+.nav-tab.has-ready-dot {
+  position: relative;
+}
+.nav-tab.has-ready-dot::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+}
+
+.forge-subtabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.forge-subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-iron);
+  background: rgba(18, 22, 32, 0.9);
+  color: var(--text-sub);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.forge-subtab-btn:hover {
+  border-color: rgba(217, 178, 82, 0.5);
+  color: var(--text-main);
+}
+
+.forge-subtab-btn.active {
+  background: linear-gradient(180deg, rgba(217, 178, 82, 0.24), rgba(140, 102, 34, 0.22));
+  border-color: var(--gold);
+  color: var(--gold);
+  box-shadow: 0 0 12px rgba(217, 178, 82, 0.18);
+}
+
+.forge-subtab-btn.has-ready {
+  border-color: rgba(52, 211, 153, 0.7);
+}
+
+.ready-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.25);
+  border: 1px solid rgba(52, 211, 153, 0.7);
+  color: #6ee7b7;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.refine-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.refine-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 520px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.refine-item-btn {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-iron);
+  background: rgba(16, 20, 29, 0.85);
+  color: var(--text-main);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.refine-item-btn:hover {
+  border-color: rgba(217, 178, 82, 0.55);
+}
+
+.refine-item-btn.active {
+  border-color: var(--gold);
+  background: rgba(217, 178, 82, 0.12);
+}
+
+.refine-opt-card {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(12, 15, 23, 0.75);
+  margin-bottom: 10px;
+}
+
+.impact-grade-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.impact-grade-pill.grade-s {
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  color: #fca5a5;
+}
+.impact-grade-pill.grade-a {
+  background: rgba(245, 197, 66, 0.18);
+  border: 1px solid rgba(245, 197, 66, 0.55);
+  color: #fde047;
+}
+.impact-grade-pill.grade-b {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+
+.ore-cost-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ore-cost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  border: 1px solid var(--border-iron);
+  background: rgba(16, 20, 30, 0.85);
+}
+.ore-cost-chip.ok {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+}
+.ore-cost-chip.lack {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
+}
+
+.relic-top-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.expedition-zones-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.expedition-zone-card,
+.expedition-active-box,
+.rare-mat-card,
+.siege-job-box {
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-iron);
+  background: rgba(13, 16, 24, 0.82);
+}
+
+.expedition-active-box.is-done,
+.siege-job-box.is-done {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(6, 78, 59, 0.22);
+}
+
+.supply-select-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.supply-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-sub);
+}
+
+.pte-select {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-iron);
+  background: #121622;
+  color: var(--text-main);
+  font-size: 12.5px;
+}
+
+.rare-mats-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pity-bar-wrap {
+  margin-bottom: 8px;
+}
+
+.pity-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  margin-bottom: 4px;
+}
+
+.refine-ore-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.refine-ore-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12px;
+}
+
+.relic-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.relic-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border-iron);
+  background: rgba(14, 18, 28, 0.88);
+}
+
+.relic-card.is-equipped {
+  border-color: var(--gold);
+  background: linear-gradient(180deg, rgba(217, 178, 82, 0.14), rgba(16, 20, 30, 0.92));
+  box-shadow: 0 0 14px rgba(217, 178, 82, 0.16);
+}
+
+.relic-card.is-locked {
+  opacity: 0.78;
+}
+
+.relic-flavor {
+  font-size: 12px;
+  font-style: italic;
+  color: #cbbd99;
+  margin: 7px 0;
+  line-height: 1.45;
+}
+
+.relic-effect-box {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(217, 178, 82, 0.09);
+  border: 1px solid rgba(217, 178, 82, 0.25);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.siege-workshop-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.wall-install-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.wall-install-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-iron);
+  background: rgba(14, 18, 28, 0.8);
+  font-size: 12.5px;
+}
+
+.catapult-toggle-box {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  background: rgba(127, 29, 29, 0.18);
+}
+
+.catapult-toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.catapult-toggle-label input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #ef4444;
+}
+
+@media (max-width: 960px) {
+  .refine-layout,
+  .relic-top-grid,
+  .siege-workshop-grid {
+    grid-template-columns: 1fr;
+  }
+  .relic-cards-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .forge-subtabs {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .forge-subtab-btn {
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+  .relic-cards-grid,
+  .wall-install-grid,
+  .supply-select-row {
+    grid-template-columns: 1fr;
+  }
+}

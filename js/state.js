@@ -50,6 +50,83 @@
     return res;
   }
 
+  function createEmptyRareMaterials() {
+    const out = {};
+    PTE.Config.RARE_MATERIAL_ORDER.forEach(function (mId) {
+      out[mId] = 0;
+    });
+    return out;
+  }
+
+  function createEmptyRefinePity() {
+    const out = {};
+    PTE.Config.RARE_MATERIAL_ORDER.forEach(function (mId) {
+      out[mId] = 0;
+    });
+    return out;
+  }
+
+  function createEmptyRelics() {
+    return {
+      blueprints: [],
+      owned: [],
+      equipped: []
+    };
+  }
+
+  function createEmptyExpedition() {
+    return {
+      active: null,
+      progressPct: 0,
+      completedCount: 0
+    };
+  }
+
+  function createEmptySiegeWorkshop(nowMs) {
+    return {
+      dateKey: PTE.Config.getKstDateKey(nowMs),
+      stock: {
+        catapult: 0,
+        wall_reinforce: 0
+      },
+      crafting: {
+        catapult: null,
+        wall_reinforce: null
+      }
+    };
+  }
+
+  function normalizeSiegeWorkshop(raw, nowMs) {
+    const today = PTE.Config.getKstDateKey(nowMs);
+    const def = createEmptySiegeWorkshop(nowMs);
+    if (!raw || typeof raw !== 'object') return def;
+    const savedKey = typeof raw.dateKey === 'string' ? raw.dateKey : today;
+    if (savedKey !== today) {
+      // 당일 제작 물품만 사용 가능: 날짜가 바뀌면 재고·미수령 제작 모두 자동 만료
+      return def;
+    }
+    def.dateKey = today;
+    if (raw.stock && typeof raw.stock === 'object') {
+      def.stock.catapult = Math.max(0, Math.min(PTE.Config.SIEGE_WORKSHOP_CONFIG.catapult.maxDailyStock, Math.floor(Number(raw.stock.catapult) || 0)));
+      def.stock.wall_reinforce = Math.max(0, Math.min(PTE.Config.SIEGE_WORKSHOP_CONFIG.wall_reinforce.maxDailyStock, Math.floor(Number(raw.stock.wall_reinforce) || 0)));
+    }
+    if (raw.crafting && typeof raw.crafting === 'object') {
+      ['catapult', 'wall_reinforce'].forEach(function (k) {
+        const c = raw.crafting[k];
+        if (c && typeof c === 'object' && c.dateKey === today && typeof c.endsAtMs === 'number') {
+          def.crafting[k] = {
+            itemType: k,
+            mineralId: c.mineralId || 'copper',
+            dateKey: today,
+            startedAtMs: typeof c.startedAtMs === 'number' ? c.startedAtMs : (c.endsAtMs - PTE.Config.SIEGE_WORKSHOP_CONFIG[k].craftDurationSec * 1000),
+            endsAtMs: c.endsAtMs
+          };
+        }
+      });
+    }
+    return def;
+  }
+
   function createDefaultAutoSalvage() {
     const protectedSubOptions = {};
     PTE.Config.SUB_OPTION_KEYS.forEach(function (k) {
@@ -244,6 +321,11 @@
       inventory: [],
       pendingCraft: null,
       research: createEmptyResearch(),
+      rareMaterials: createEmptyRareMaterials(),
+      refinePity: createEmptyRefinePity(),
+      relics: createEmptyRelics(),
+      expedition: createEmptyExpedition(),
+      siegeWorkshop: createEmptySiegeWorkshop(nowMs),
 
       territoryScoreBanked: 0,
       earnedPrevTitles: Array.isArray(p.earnedPrevTitles) ? p.earnedPrevTitles.slice() : [],
@@ -335,6 +417,56 @@
       }
     });
 
+    PTE.Config.RARE_MATERIAL_ORDER.forEach(function (rmId) {
+      if (raw.rareMaterials && typeof raw.rareMaterials[rmId] === 'number' && !isNaN(raw.rareMaterials[rmId])) {
+        base.rareMaterials[rmId] = Math.max(0, Math.floor(raw.rareMaterials[rmId]));
+      }
+      if (raw.refinePity && typeof raw.refinePity[rmId] === 'number' && !isNaN(raw.refinePity[rmId])) {
+        base.refinePity[rmId] = Math.max(0, Math.min(100, Math.round(raw.refinePity[rmId])));
+      }
+    });
+
+    if (raw.relics && typeof raw.relics === 'object') {
+      const validRelics = PTE.Config.RELICS_CONFIG.items;
+      const uniq = function (arr) {
+        const out = [];
+        (Array.isArray(arr) ? arr : []).forEach(function (id) {
+          if (validRelics[id] && out.indexOf(id) === -1) out.push(id);
+        });
+        return out;
+      };
+      base.relics = {
+        blueprints: uniq(raw.relics.blueprints),
+        owned: uniq(raw.relics.owned),
+        equipped: uniq(raw.relics.equipped).slice(0, PTE.Config.RELICS_CONFIG.maxEquipped)
+      };
+      // 장착 유물은 반드시 보유 유물이어야 함
+      base.relics.equipped = base.relics.equipped.filter(function (id) {
+        return base.relics.owned.indexOf(id) !== -1;
+      });
+    }
+
+    if (raw.expedition && typeof raw.expedition === 'object') {
+      const ex = raw.expedition;
+      base.expedition = {
+        active: (ex.active && typeof ex.active === 'object' && PTE.Config.EXPEDITION_CONFIG.zones[ex.active.zoneId] && typeof ex.active.endsAtMs === 'number')
+          ? {
+              zoneId: ex.active.zoneId,
+              startedAtMs: typeof ex.active.startedAtMs === 'number' ? ex.active.startedAtMs : nowMs,
+              endsAtMs: ex.active.endsAtMs,
+              durationSec: Math.max(60, Number(ex.active.durationSec) || PTE.Config.EXPEDITION_CONFIG.zones[ex.active.zoneId].durationSec),
+              totalProbPct: Math.max(1, Math.min(100, Number(ex.active.totalProbPct) || PTE.Config.EXPEDITION_CONFIG.zones[ex.active.zoneId].baseBlueprintProbPct)),
+              supplyMineral: ex.active.supplyMineral || null,
+              supplyQty: Math.max(0, Math.floor(Number(ex.active.supplyQty) || 0))
+            }
+          : null,
+        progressPct: Math.max(0, Math.min(100, Math.round(Number(ex.progressPct) || 0))),
+        completedCount: Math.max(0, Math.floor(Number(ex.completedCount) || 0))
+      };
+    }
+
+    base.siegeWorkshop = normalizeSiegeWorkshop(raw.siegeWorkshop, nowMs);
+
     base.territoryScoreBanked = typeof raw.territoryScoreBanked === 'number' && !isNaN(raw.territoryScoreBanked) ? raw.territoryScoreBanked : 0;
     base.earnedPrevTitles = Array.isArray(raw.earnedPrevTitles) ? raw.earnedPrevTitles.slice() : [];
     base.activeTitleBuffId = normalizeBuffId(raw.activeTitleBuffId);
@@ -392,7 +524,8 @@
         garrisonReadiness: 1.0,
         garrison: createEmptyGarrison(syncSec),
         shieldExpiresAtSec: 0,
-        challengerBuff: null
+        challengerBuff: null,
+        wallReinforcement: null
       };
     });
     return map;
@@ -414,6 +547,19 @@
       dst.garrisonReadiness = typeof src.garrisonReadiness === 'number' ? src.garrisonReadiness : 1.0;
       dst.shieldExpiresAtSec = typeof src.shieldExpiresAtSec === 'number' ? src.shieldExpiresAtSec : 0;
       dst.challengerBuff = src.challengerBuff || null;
+      dst.wallReinforcement = (
+        src.wallReinforcement &&
+        typeof src.wallReinforcement === 'object' &&
+        dst.ownerId &&
+        src.wallReinforcement.ownerId === dst.ownerId &&
+        typeof src.wallReinforcement.validDateKey === 'string'
+      )
+        ? {
+            ownerId: src.wallReinforcement.ownerId,
+            installedAtMs: Number(src.wallReinforcement.installedAtMs) || 0,
+            validDateKey: src.wallReinforcement.validDateKey
+          }
+        : null;
 
       if (dst.ownerId && src.garrison && src.garrison.target && src.garrison.current) {
         const tgt = sanitizeGarrisonTriplet(src.garrison.target);
@@ -595,6 +741,12 @@
     createEmptyMineCleared: createEmptyMineCleared,
     createInitialForgeStages: createInitialForgeStages,
     createEmptyResearch: createEmptyResearch,
+    createEmptyRareMaterials: createEmptyRareMaterials,
+    createEmptyRefinePity: createEmptyRefinePity,
+    createEmptyRelics: createEmptyRelics,
+    createEmptyExpedition: createEmptyExpedition,
+    createEmptySiegeWorkshop: createEmptySiegeWorkshop,
+    normalizeSiegeWorkshop: normalizeSiegeWorkshop,
     createDefaultAutoSalvage: createDefaultAutoSalvage,
     normalizeAutoSalvage: normalizeAutoSalvage,
     normalizeSettings: normalizeSettings,
