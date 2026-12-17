@@ -2938,30 +2938,49 @@
   }
 
   /**
-   * 하위 광물 정련 → 레어 재료 획득 (실패 시 천장 게이지 누적 · 100% 도달 시 다음 시도 확정)
+   * 하위 광물 통합 정련 → 레어 재료 획득 (해당 레어 재료의 모든 하위 광물을 동시 소모 · 실패 시 천장 게이지 누적 · 최대 100회 연속)
    */
-  function refineLowerOreToMaterial(state, lordId, mineralId, tryCountRaw) {
+  function refineLowerOreToMaterial(state, lordId, materialOrMineralId, tryCountRaw) {
     const blocked = ensureActiveSeason(state);
     if (blocked) return blocked;
     const lord = state.lords[lordId || getMyLordId(state)];
-    const mCfg = PTE.Config.MINERALS[mineralId];
-    if (!lord || !mCfg) return { ok: false, msg: '광물 정보를 찾을 수 없습니다.' };
+    if (!lord) return { ok: false, msg: '영주 정보를 찾을 수 없습니다.' };
     ensureExtendedLordFields(lord, Date.now());
 
+    const rm = PTE.Config.RARE_MATERIALS[materialOrMineralId] || getRareMaterialForMineral(materialOrMineralId);
+    if (!rm) return { ok: false, msg: '레어 재료 정보를 찾을 수 없습니다.' };
+
     const highestTier = getHighestUnlockedForgeTier(lord);
-    if (mCfg.tier >= highestTier) {
-      return { ok: false, msg: '🔒 현재 진행 중이거나 상위 티어 광물(' + mCfg.name + ')은 정련에 사용할 수 없습니다. 상위 대장간 해금 후 하위 광물만 정련 가능합니다.' };
+    const lockedMins = rm.sourceMinerals.filter(function (mId) {
+      return PTE.Config.MINERALS[mId].tier >= highestTier;
+    });
+    if (lockedMins.length > 0) {
+      const needTierIdx = Math.max.apply(null, rm.sourceMinerals.map(function (mId) { return PTE.Config.MINERALS[mId].tier; })) + 1;
+      const needMinName = PTE.Config.MINERALS[PTE.Config.MINERAL_ORDER[needTierIdx]]
+        ? PTE.Config.MINERALS[PTE.Config.MINERAL_ORDER[needTierIdx]].name
+        : '상위';
+      return {
+        ok: false,
+        msg: '🔒 ' + rm.name + ' 정련은 ' + needMinName + ' 대장간 해금 후 하위 광물(' +
+          rm.sourceMinerals.map(function (mId) { return PTE.Config.MINERALS[mId].name; }).join('+') +
+          ')이 모두 확보되어야 가능합니다.'
+      };
     }
 
-    const rm = getRareMaterialForMineral(mineralId);
-    if (!rm) return { ok: false, msg: '이 광물은 레어 재료 정련 대상이 아닙니다.' };
-
-    const reqCount = Math.max(1, Math.min(20, Math.floor(Number(tryCountRaw) || 1)));
+    const reqCount = Math.max(1, Math.min(100, Math.floor(Number(tryCountRaw) || 1)));
     const orePerTry = rm.orePerTry;
-    const haveOre = Math.floor(lord.ores[mineralId] || 0);
-    const affordable = Math.floor(haveOre / orePerTry);
-    if (affordable <= 0) {
-      return { ok: false, msg: mCfg.name + ' 광석이 부족합니다. (1회 정련 ' + orePerTry + '개 필요)' };
+    let affordable = Infinity;
+    const lacking = [];
+    rm.sourceMinerals.forEach(function (mId) {
+      const have = Math.floor(lord.ores[mId] || 0);
+      const can = Math.floor(have / orePerTry);
+      if (can < affordable) affordable = can;
+      if (have < orePerTry) {
+        lacking.push(PTE.Config.MINERALS[mId].name + ' ' + have.toLocaleString() + '/' + orePerTry.toLocaleString());
+      }
+    });
+    if (!isFinite(affordable) || affordable <= 0) {
+      return { ok: false, msg: '하위 광석이 부족합니다: ' + lacking.join(', ') };
     }
 
     const runs = Math.min(reqCount, affordable);
@@ -2970,11 +2989,13 @@
 
     let gained = 0;
     let pityHits = 0;
-    let spentOre = 0;
+    const spentPerMineral = runs * orePerTry;
+
+    rm.sourceMinerals.forEach(function (mId) {
+      lord.ores[mId] = Math.max(0, (lord.ores[mId] || 0) - spentPerMineral);
+    });
 
     for (let i = 0; i < runs; i++) {
-      lord.ores[mineralId] = Math.max(0, (lord.ores[mineralId] || 0) - orePerTry);
-      spentOre += orePerTry;
       const curPity = lord.refinePity[rm.id] || 0;
       if (curPity >= 100) {
         gained += 1;
@@ -2991,17 +3012,18 @@
     }
 
     const endPity = lord.refinePity[rm.id] || 0;
+    const oreNames = rm.sourceMinerals.map(function (mId) { return PTE.Config.MINERALS[mId].name; }).join('+');
     const msg = gained > 0
-      ? '✨ ' + mCfg.name + ' ' + spentOre.toLocaleString() + '개 정련 (' + runs + '회) → ' + rm.icon + ' ' + rm.name + ' +' + gained + '개 획득!' +
+      ? '✨ [' + oreNames + ' 각 ' + spentPerMineral.toLocaleString() + '개] ' + runs + '회 정련 → ' + rm.icon + ' ' + rm.name + ' +' + gained + '개 획득!' +
         (pityHits > 0 ? ' (천장 확정 ' + pityHits + '회 포함)' : '') + ' · 현재 천장 ' + endPity + '%'
-      : '⚒️ ' + mCfg.name + ' ' + spentOre.toLocaleString() + '개 정련 (' + runs + '회) 실패 — ' + rm.name + ' 천장 게이지 ' + endPity + '% 누적' +
+      : '⚒️ [' + oreNames + ' 각 ' + spentPerMineral.toLocaleString() + '개] ' + runs + '회 정련 실패 — ' + rm.name + ' 천장 게이지 ' + endPity + '% 누적' +
         (endPity >= 100 ? ' (다음 정련 100% 확정!)' : '');
 
     return {
       ok: true,
       materialId: rm.id,
       runs: runs,
-      spentOre: spentOre,
+      spentPerMineral: spentPerMineral,
       gained: gained,
       pityHits: pityHits,
       pityPct: endPity,
@@ -3269,8 +3291,6 @@
       nextValue: nextValue,
       actualGain: actualGain,
       isMaxed: isMaxed,
-      impactGrade: spec.impactGrade,
-      impactLabel: spec.impactLabel,
       weight: spec.weight,
       lowerMinerals: lowerMinerals,
       costs: costs,

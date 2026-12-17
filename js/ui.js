@@ -2869,7 +2869,6 @@
         const prev = PTE.Engine.getSubOptionRefinePreview(player, it, idx);
         if (!prev.ok) return;
         const pct = Math.min(100, Math.round((prev.currentValue / prev.maxValue) * 100));
-        const gradeClass = prev.impactGrade.indexOf('S') === 0 ? 'grade-s' : (prev.impactGrade.indexOf('A') === 0 ? 'grade-a' : 'grade-b');
         const oreChips = prev.lowerMinerals.map(function (lmId) {
           const lmCfg = PTE.Config.MINERALS[lmId];
           const have = Math.floor(player.ores[lmId] || 0);
@@ -2880,17 +2879,13 @@
 
         optsHtml +=
           '<div class="refine-opt-card">' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
-              '<div>' +
-                '<span class="impact-grade-pill ' + gradeClass + '">영향도 ' + prev.impactGrade + ' (' + prev.weight.toFixed(2) + 'x)</span> ' +
-                '<b style="font-size:14px;">' + escapeHtml(prev.name) + '</b>' +
-              '</div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">' +
+              '<b style="font-size:14px;">' + escapeHtml(prev.name) + '</b>' +
               '<div class="' + (prev.isMaxed ? 'text-gold' : 'text-emerald') + '" style="font-weight:700;font-size:14px;">' +
                 prev.currentValue + prev.unit + ' / ' + prev.maxValue + prev.unit +
                 (prev.isMaxed ? ' <span class="badge badge-gold">MAX</span>' : ' <small class="text-sub">(→ ' + prev.nextValue + prev.unit + ')</small>') +
               '</div>' +
             '</div>' +
-            '<div class="text-muted" style="font-size:11.5px;margin:4px 0 6px;">' + escapeHtml(prev.impactLabel) + '</div>' +
             '<div class="progress-track" style="margin-bottom:8px;"><div class="progress-fill" style="width:' + pct + '%;background:' + (prev.isMaxed ? 'var(--gold)' : 'var(--emerald)') + ';"></div></div>' +
             (prev.isMaxed
               ? '<div class="text-gold" style="font-size:12px;font-weight:600;">✓ 최대 수치 도달 완료 (상한 초과 불가)</div>'
@@ -2911,7 +2906,7 @@
             '<span class="badge badge-gold">' + formatMainStats(it) + '</span>' +
           '</h3>' +
           '<div class="info-box" style="margin-bottom:10px;font-size:12px;color:var(--text-sub);">' +
-            '💡 <b>부가옵션 재련 규칙</b>: 선택한 장비 티어보다 낮은 <b>모든 하위 광물</b>을 함께 소모해 원하는 옵션 수치를 올립니다. 전투 영향도가 큰 옵션(더블공격·회피·전체공격력 등)일수록 소모량이 높으며 <b>최대 수치는 넘길 수 없습니다.</b>' +
+            '💡 <b>부가옵션 재련 규칙</b>: 선택한 장비 티어보다 낮은 <b>모든 하위 광물</b>을 함께 소모해 원하는 옵션 수치를 올립니다. 옵션별 소모 광석량은 상이하며 <b>최대 수치는 넘길 수 없습니다.</b>' +
           '</div>' +
           optsHtml +
         '</div>';
@@ -3024,47 +3019,59 @@
       expBodyHtml = supplyCtrlHtml + '<div class="expedition-zones-grid">' + zoneCards + '</div>';
     }
 
-    // 3) 하위 광물 고대 정련 (레어 재료 + 천장 게이지)
+    // 3) 하위 광물 고대 정련 (그룹 내 모든 하위 광물 동시 소모 + 천장 게이지 + 1회/10회/100회)
     const refineCardsHtml = PTE.Config.RARE_MATERIAL_ORDER.map(function (rmId) {
       const rm = PTE.Config.RARE_MATERIALS[rmId];
       const ownedMat = rareMats[rmId] || 0;
       const curPity = pity[rmId] || 0;
       const effRatePct = Math.round((rm.baseSuccessRate + (relicBonuses.refineSuccessBonusPct || 0) / 100) * 100);
 
-      const srcBtns = rm.sourceMinerals.map(function (mId) {
+      const allLower = rm.sourceMinerals.every(function (mId) {
+        return lowerMinerals.indexOf(mId) !== -1;
+      });
+      const needTierIdx = Math.max.apply(null, rm.sourceMinerals.map(function (mId) { return PTE.Config.MINERALS[mId].tier; })) + 1;
+      const unlockTierName = PTE.Config.MINERALS[PTE.Config.MINERAL_ORDER[needTierIdx]]
+        ? PTE.Config.MINERALS[PTE.Config.MINERAL_ORDER[needTierIdx]].name
+        : '상위';
+
+      let maxAffordable = Infinity;
+      const reqChips = rm.sourceMinerals.map(function (mId) {
         const mc = PTE.Config.MINERALS[mId];
-        const isLower = lowerMinerals.indexOf(mId) !== -1;
         const have = Math.floor(player.ores[mId] || 0);
-        const can1 = isLower && have >= rm.orePerTry && !isOffseason;
-        const can5 = isLower && have >= rm.orePerTry * 2 && !isOffseason;
-        const batchRuns = Math.min(5, Math.floor(have / rm.orePerTry));
-        return (
-          '<div class="refine-ore-row">' +
-            '<div>' +
-              '<b style="color:' + mc.color + ';">' + mc.icon + ' ' + mc.name + '</b> ' +
-              '<small class="text-sub">보유 ' + fmt(have) + '개</small>' +
-              (!isLower ? ' <span class="badge">상위 티어 해금 필요</span>' : '') +
-            '</div>' +
-            '<div style="display:flex;gap:6px;">' +
-              '<button type="button" class="btn btn-gold btn-xs" data-action="refine-ore" data-mineral="' + mId + '" data-count="1" ' + (!can1 ? 'disabled' : '') + '>1회 (' + rm.orePerTry + ')</button>' +
-              '<button type="button" class="btn btn-emerald btn-xs" data-action="refine-ore" data-mineral="' + mId + '" data-count="5" ' + (!can5 ? 'disabled' : '') + '>' + (batchRuns >= 2 ? batchRuns + '회' : '5회') + '</button>' +
-            '</div>' +
-          '</div>'
-        );
+        const can = Math.floor(have / rm.orePerTry);
+        if (can < maxAffordable) maxAffordable = can;
+        const ok = allLower && have >= rm.orePerTry;
+        return '<span class="ore-cost-chip ' + (ok ? 'ok' : 'lack') + '">' + mc.icon + ' ' + mc.name + ' <b>' + fmt(have) + '/' + fmt(rm.orePerTry) + '</b></span>';
       }).join('');
+      if (!isFinite(maxAffordable)) maxAffordable = 0;
+
+      const can1 = allLower && maxAffordable >= 1 && !isOffseason;
+      const can10 = allLower && maxAffordable >= 2 && !isOffseason;
+      const can100 = allLower && maxAffordable >= 11 && !isOffseason;
+      const run10 = Math.min(10, maxAffordable);
+      const run100 = Math.min(100, maxAffordable);
 
       return (
         '<div class="rare-mat-card">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
             '<b style="color:' + rm.color + ';font-size:14px;">' + rm.icon + ' ' + escapeHtml(rm.name) + '</b>' +
-            '<span class="badge badge-gold">보유 ' + fmt(ownedMat) + '개</span>' +
+            '<div style="display:flex;align-items:center;gap:6px;">' +
+              (!allLower ? '<span class="badge">' + unlockTierName + ' 대장간 해금 필요</span>' : '') +
+              '<span class="badge badge-gold">보유 ' + fmt(ownedMat) + '개</span>' +
+            '</div>' +
           '</div>' +
-          '<div class="text-sub" style="font-size:11.5px;margin:4px 0 6px;">성공률 <b class="text-emerald">' + effRatePct + '%</b> · 실패 시 천장 +' + rm.pityPerFail + '% (100% 도달 시 다음 정련 확정)</div>' +
+          '<div class="text-sub" style="font-size:11.5px;margin:4px 0 6px;">성공률 <b class="text-emerald">' + effRatePct + '%</b> · 실패 시 천장 +' + rm.pityPerFail + '% (100% 시 다음 정련 확정)</div>' +
           '<div class="pity-bar-wrap">' +
             '<div class="pity-bar-head"><span>천장 게이지</span><b class="' + (curPity >= 100 ? 'text-gold' : 'text-sub') + '">' + curPity + '% / 100%' + (curPity >= 100 ? ' ✨다음 확정!' : '') + '</b></div>' +
             '<div class="progress-track"><div class="progress-fill" style="width:' + curPity + '%;background:' + (curPity >= 100 ? 'var(--gold)' : rm.color) + ';"></div></div>' +
           '</div>' +
-          '<div class="refine-ore-rows">' + srcBtns + '</div>' +
+          '<div class="text-sub" style="font-size:11px;margin-bottom:5px;">1회 정련 필요 광석 (모두 동시 소모 · 현재 최대 ' + fmt(maxAffordable) + '회 가능):</div>' +
+          '<div class="ore-cost-grid" style="margin-bottom:8px;">' + reqChips + '</div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">' +
+            '<button type="button" class="btn btn-gold btn-xs" data-action="refine-ore" data-material="' + rm.id + '" data-count="1" ' + (!can1 ? 'disabled' : '') + '>1회 정련</button>' +
+            '<button type="button" class="btn btn-emerald btn-xs" data-action="refine-ore" data-material="' + rm.id + '" data-count="10" ' + (!can10 ? 'disabled' : '') + '>' + (can10 && run10 < 10 ? run10 + '회 정련' : '10회 정련') + '</button>' +
+            '<button type="button" class="btn btn-crimson btn-xs" data-action="refine-ore" data-material="' + rm.id + '" data-count="100" ' + (!can100 ? 'disabled' : '') + '>' + (can100 && run100 < 100 ? run100 + '회 정련' : '100회 정련') + '</button>' +
+          '</div>' +
         '</div>'
       );
     }).join('');
@@ -3195,6 +3202,7 @@
       const canStart = !job && !isOffseason && lowerMinerals.length > 0 && stock < cfg.maxDailyStock && haveOre >= cfg.oreCost;
 
       let jobHtml = '';
+      const jobBtnLabel = cfg.icon + ' ' + cfg.name + ' 제작 시작 (' + mins + '분 · 하위 광물 ' + fmt(cfg.oreCost) + '개)';
       if (job) {
         const remSec = Math.max(0, Math.ceil((job.endsAtMs - nowMs) / 1000));
         const pct = Math.min(100, Math.max(0, Math.round(((cfg.craftDurationSec - remSec) / cfg.craftDurationSec) * 100)));
@@ -3214,7 +3222,7 @@
         jobHtml =
           '<button type="button" class="btn ' + (itemType === 'catapult' ? 'btn-crimson' : 'btn-emerald') + '" style="width:100%;margin-top:8px;" ' +
             'data-action="start-siege-craft" data-siege-type="' + itemType + '" ' + (!canStart ? 'disabled' : '') + '>' +
-            cfg.icon + ' ' + cfg.name + ' 제작 시작 (' + mins + '분 · 하위 광물 ' + cfg.oreCost + '개)' +
+            jobBtnLabel +
           '</button>';
       }
 

@@ -990,9 +990,9 @@
       } else if (action === 'upgrade-research') {
         res = PTE.Engine.upgradeResearch(gameState, myUid, actionEl.getAttribute('data-research'));
       } else if (action === 'refine-ore') {
-        const mId = actionEl.getAttribute('data-mineral');
+        const targetId = actionEl.getAttribute('data-material') || actionEl.getAttribute('data-mineral');
         const cnt = parseInt(actionEl.getAttribute('data-count'), 10) || 1;
-        res = PTE.Engine.refineLowerOreToMaterial(gameState, myUid, mId, cnt);
+        res = PTE.Engine.refineLowerOreToMaterial(gameState, myUid, targetId, cnt);
       } else if (action === 'start-expedition') {
         const zId = actionEl.getAttribute('data-zone-id');
         res = PTE.Engine.startExpedition(

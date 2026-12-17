@@ -10,7 +10,7 @@
 
   const PTE = (global.PTE = global.PTE || {});
 
-  const CLIENT_VERSION = '20261217_1';
+  const CLIENT_VERSION = '20261217_2';
 
   const START_RESOURCES = {
     gold: 1500,
@@ -708,10 +708,10 @@
       icon: '🏺',
       color: '#e5b84b',
       sourceMinerals: ['copper', 'bronze'],
-      orePerTry: 180,
-      baseSuccessRate: 0.22,
+      orePerTry: 1200,
+      baseSuccessRate: 0.20,
       pityPerFail: 25,
-      desc: '구리·청동 광석을 정련해 추출하는 고대 제국의 인장 (실패 시 천장 +25%)'
+      desc: '구리 + 청동 광석을 함께 정련해 추출하는 고대 제국의 인장 (실패 시 천장 +25%)'
     },
     steel_essence: {
       id: 'steel_essence',
@@ -719,10 +719,10 @@
       icon: '💠',
       color: '#7dd3fc',
       sourceMinerals: ['iron', 'silver'],
-      orePerTry: 200,
-      baseSuccessRate: 0.22,
+      orePerTry: 1500,
+      baseSuccessRate: 0.20,
       pityPerFail: 25,
-      desc: '철·은 광석을 정련해 응축한 전투 정수 (실패 시 천장 +25%)'
+      desc: '철 + 은 광석을 함께 정련해 응축한 전투 정수 (실패 시 천장 +25%)'
     },
     imperial_orb: {
       id: 'imperial_orb',
@@ -730,10 +730,10 @@
       icon: '🔮',
       color: '#c084fc',
       sourceMinerals: ['gold', 'diamond', 'mithril'],
-      orePerTry: 220,
-      baseSuccessRate: 0.24,
+      orePerTry: 1800,
+      baseSuccessRate: 0.20,
       pityPerFail: 25,
-      desc: '금·다이아몬드·미스릴 광석에서 추출하는 황실의 비보 (실패 시 천장 +25%)'
+      desc: '금 + 다이아몬드 + 미스릴 광석을 함께 정련해 추출하는 황실의 비보 (실패 시 천장 +25%)'
     }
   };
 
@@ -776,9 +776,9 @@
     zoneOrder: ['ruins_short', 'ruins_mid', 'ruins_deep'],
     oreSupplyTiers: [
       { level: 0, label: '보급 없음', oreCost: 0, bonusPct: 0 },
-      { level: 1, label: '소량 보급 (150개 · +6%p)', oreCost: 150, bonusPct: 6 },
-      { level: 2, label: '중량 보급 (350개 · +12%p)', oreCost: 350, bonusPct: 12 },
-      { level: 3, label: '대량 보급 (600개 · +18%p)', oreCost: 600, bonusPct: 18 }
+      { level: 1, label: '소량 보급 (2,000개 · +6%p)', oreCost: 2000, bonusPct: 6 },
+      { level: 2, label: '중량 보급 (5,000개 · +12%p)', oreCost: 5000, bonusPct: 12 },
+      { level: 3, label: '대량 보급 (10,000개 · +18%p)', oreCost: 10000, bonusPct: 18 }
     ]
   };
 
@@ -791,7 +791,7 @@
         icon: '🗿',
         flavor: '과거 철건적의 용맹함과 만용이 함께 돋보이는 중국풍의 약간은 오래된 동상입니다.',
         effectSummary: '전 병종 매 턴 체력 회복률 +2.5% · 탐험 원정 시간 -20%',
-        cost: { ancient_seal: 2, steel_essence: 2 },
+        cost: { ancient_seal: 10, steel_essence: 8 },
         effects: { regenPct: 2.5, expeditionTimeReductionPct: 20 }
       },
       siege_ram_seal: {
@@ -800,7 +800,7 @@
         icon: '🐏',
         flavor: '수백 번의 성문을 부순 고대 공성군단의 철제 문양입니다.',
         effectSummary: '공성전 공격력 +8% · 적 성 점령 시 약탈 골드 +30%',
-        cost: { steel_essence: 2, imperial_orb: 2 },
+        cost: { steel_essence: 12, imperial_orb: 12 },
         effects: { siegeAtkPct: 8, plunderGoldBonusPct: 30 }
       },
       aegis_chalice: {
@@ -809,7 +809,7 @@
         icon: '🏆',
         flavor: '함락되지 않은 성채의 수비대장들이 서약을 나누던 황금 성배입니다.',
         effectSummary: '수비전 주둔군 체력 +10% · 점령지 수비 충원 속도 +20%',
-        cost: { ancient_seal: 2, imperial_orb: 2 },
+        cost: { ancient_seal: 12, imperial_orb: 12 },
         effects: { defenseHpPct: 10, defenseRecoveryBonusPct: 20 }
       },
       artisan_crucible: {
@@ -818,7 +818,7 @@
         icon: '🔥',
         flavor: '불순물을 태워 명품만을 남긴다는 전설의 제련 도가니입니다.',
         effectSummary: '장비 제작 2줄 확률 +6%p · 최소 제작 +4Lv · 정련 성공률 +5%p',
-        cost: { ancient_seal: 3, steel_essence: 1 },
+        cost: { ancient_seal: 14, steel_essence: 6 },
         effects: { craftSubOptShiftPct: 6, craftMinLvBonus: 4, refineSuccessBonusPct: 5 }
       },
       tactician_codex: {
@@ -827,7 +827,7 @@
         icon: '📖',
         flavor: '보·기·궁 삼병종의 허를 찌르는 고대 제국 참모부의 비전서입니다.',
         effectSummary: '유리 상성 피해 보너스 +6%p · 전 병종 치명타 확률 +4%',
-        cost: { steel_essence: 3, imperial_orb: 1 },
+        cost: { steel_essence: 14, imperial_orb: 8 },
         effects: { counterBonusPct: 6, critRatePct: 4 }
       },
       vein_heart: {
@@ -836,7 +836,7 @@
         icon: '💎',
         flavor: '대륙 심연의 8대 광맥이 한데 모인 결정체입니다.',
         effectSummary: '모든 광석 채굴량 +10% · 광산 돌파 시 행군 보급 회복 +3%p',
-        cost: { ancient_seal: 3, imperial_orb: 1 },
+        cost: { ancient_seal: 14, imperial_orb: 8 },
         effects: { miningBonusPct: 10, marchSupplyBonusPct: 3 }
       }
     },
@@ -846,23 +846,23 @@
   // 종결 장비 부가옵션 재련 (장비 티어 미만의 모든 하위 광물을 함께 소모 · 전투 영향력별 차등 비용 · 최대치 초과 불가)
   const REFINE_SUBOPT_CONFIG = {
     tierBasePerMineral: {
-      bronze: 80,
-      iron: 95,
-      silver: 110,
-      gold: 125,
-      diamond: 140,
-      mithril: 155,
-      orichalcum: 170
+      bronze: 3000,
+      iron: 4000,
+      silver: 5000,
+      gold: 6000,
+      diamond: 7000,
+      mithril: 8000,
+      orichalcum: 9000
     },
     optionSpecs: {
-      doubleAttack: { step: 0.4,  weight: 1.50, impactGrade: 'S+', impactLabel: '최상위 DPS (2타+치명·흡혈 이중 적용)' },
-      evasion:      { step: 0.4,  weight: 1.40, impactGrade: 'S',  impactLabel: '최상위 생존 (비선형 회피 EHP 급증)' },
-      atkPct:       { step: 0.8,  weight: 1.35, impactGrade: 'A+', impactLabel: '상한 없는 화력 + 방어 관통 시너지' },
-      hpPct:        { step: 0.8,  weight: 1.25, impactGrade: 'A+', impactLabel: '상한 없는 체력 + 재생·수비 유지력' },
-      critRate:     { step: 0.6,  weight: 1.20, impactGrade: 'A',  impactLabel: '안정적 치명타 화력 (상한 75%)' },
-      regenPct:     { step: 0.25, weight: 1.15, impactGrade: 'B+', impactLabel: '장기전·광산 병력 복구 유지력' },
-      lifestealPct: { step: 0.5,  weight: 1.10, impactGrade: 'B+', impactLabel: '교전 흡혈 유지력' },
-      critDamage:   { step: 1.6,  weight: 1.00, impactGrade: 'B',  impactLabel: '치명타 발동 시 조건부 폭딜' }
+      doubleAttack: { step: 0.4,  weight: 1.50 },
+      evasion:      { step: 0.4,  weight: 1.40 },
+      atkPct:       { step: 0.8,  weight: 1.35 },
+      hpPct:        { step: 0.8,  weight: 1.25 },
+      critRate:     { step: 0.6,  weight: 1.20 },
+      regenPct:     { step: 0.25, weight: 1.15 },
+      lifestealPct: { step: 0.5,  weight: 1.10 },
+      critDamage:   { step: 1.6,  weight: 1.00 }
     }
   };
 
@@ -873,7 +873,7 @@
       name: '공성용 투석기',
       icon: '💣',
       craftDurationSec: 30 * 60,
-      oreCost: 400,
+      oreCost: 15000,
       maxDailyStock: 6,
       atkBuffPct: 18,
       preBattleHpDmgPct: 12,
@@ -884,7 +884,7 @@
       name: '성벽 보강재',
       icon: '🧱',
       craftDurationSec: 10 * 60,
-      oreCost: 180,
+      oreCost: 6000,
       maxDailyStock: 10,
       defHpBuffPct: 55,
       defArmorBuffPct: 35,
